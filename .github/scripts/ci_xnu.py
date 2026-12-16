@@ -177,6 +177,31 @@ def patch_scripts_for_runner():
         ktxt = 'import os\n' + ktxt
     kpy.write_text(ktxt.replace(marker, guard, 1))
 
+    # Ath12kWifi: a moving branch ref (FreeBSD releng/15.1) can be ahead of the locked
+    # commit. Fetch and check out the exact locked commit instead of failing the identity check.
+    wifi_fetch = DEV / 'ios18/sources/Ath12kWifi/tools/fetch-sources.py'
+    wtxt = wifi_fetch.read_text()
+    old_pin = (
+        "    revision = git(directory, \"rev-parse\", \"HEAD\")\n"
+        "    if revision != source[\"commit\"]:\n"
+        "        raise SystemExit(f\"{name}: expected {source['commit']}, found {revision}; "
+        "preserve the existing checkout and select the locked source\")\n"
+    )
+    new_pin = (
+        "    revision = git(directory, \"rev-parse\", \"HEAD\")\n"
+        "    if revision != source[\"commit\"]:\n"
+        "        subprocess.run([\"git\", \"-C\", str(directory), \"fetch\", \"--depth\", \"1\", "
+        "\"origin\", source[\"commit\"]], check=True)\n"
+        "        subprocess.run([\"git\", \"-C\", str(directory), \"checkout\", \"--quiet\", \"--detach\", "
+        "\"FETCH_HEAD\"], check=True)\n"
+        "        revision = git(directory, \"rev-parse\", \"HEAD\")\n"
+        "    if revision != source[\"commit\"]:\n"
+        "        raise SystemExit(f\"{name}: expected {source['commit']}, found {revision}; "
+        "preserve the existing checkout and select the locked source\")\n"
+    )
+    require(old_pin in wtxt, 'Unexpected Ath12kWifi fetch-sources.py checkout logic')
+    wifi_fetch.write_text(wtxt.replace(old_pin, new_pin, 1))
+
     # Xcode 16.4's Apple clang predates -Wno-unnecessary-virtual-specifier. Scripts pass it
     # together with -Werror, which turns the unknown option into a hard error; let the
     # compiler ignore unknown warning options instead.
