@@ -126,6 +126,23 @@ def patch_scripts_for_runner():
     arm_py = SCRIPTS / 'build_ios18_arm64e.py'
     atxt = arm_py.read_text()
     atxt = atxt.replace("JOBS='2'", "JOBS='4'").replace("'MAKEJOBS=-j2'", "'MAKEJOBS=-j3'")
+    # Cold-start CI: the XNU bootstrap pass links before the Marble archives exist and therefore
+    # fails at the link step; only its compile records are needed. Tolerate that failure exactly
+    # like ios18/source/scripts/unixnu/kernel.py does, as long as the record was produced.
+    old_boot = (
+        "        with (out / 'kernel-bootstrap.log').open('w') as log:\n"
+        "            subprocess.run(['bash', str(tree / 'scripts/build-xnu-4k-baseline.sh')],\n"
+        "                           cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)\n"
+    )
+    new_boot = (
+        "        with (out / 'kernel-bootstrap.log').open('w') as log:\n"
+        "            bootstrap = subprocess.run(['bash', str(tree / 'scripts/build-xnu-4k-baseline.sh')],\n"
+        "                                       cwd=tree, env=env, stdout=log, stderr=subprocess.STDOUT)\n"
+        "        if bootstrap.returncode and not record.is_file():\n"
+        "            raise subprocess.CalledProcessError(bootstrap.returncode, bootstrap.args)\n"
+    )
+    require(old_boot in atxt, 'Unexpected build_ios18_arm64e.py bootstrap block')
+    atxt = atxt.replace(old_boot, new_boot, 1)
     arm_py.write_text(atxt)
 
     # Support cold-start Pass-0 when kernel.fileset.map.json does not exist yet
