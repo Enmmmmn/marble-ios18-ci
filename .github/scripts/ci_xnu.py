@@ -184,11 +184,17 @@ def patch_scripts_for_runner():
     for base in (SCRIPTS, DEV / 'ios18/source/scripts'):
         for p in sorted(base.rglob('*.py')) + sorted(base.rglob('*.sh')):
             txt = p.read_text()
-            if ('-Wno-unnecessary-virtual-specifier' in txt
-                    and '-Wno-unknown-warning-option' not in txt):
-                p.write_text(txt.replace(
-                    '-Wno-unnecessary-virtual-specifier',
-                    '-Wno-unknown-warning-option -Wno-unnecessary-virtual-specifier'))
+            orig = txt
+            if p.suffix == '.py':
+                # Standalone list entries need their own argv element; longer flag strings keep one string.
+                txt = txt.replace("'-Wno-unnecessary-virtual-specifier'", "'__MARBLE_W_FLAG__'")
+            txt = txt.replace('-Wno-unnecessary-virtual-specifier',
+                              '-Wno-unknown-warning-option -Wno-unnecessary-virtual-specifier')
+            if p.suffix == '.py':
+                txt = txt.replace("'__MARBLE_W_FLAG__'",
+                                  "'-Wno-unknown-warning-option', '-Wno-unnecessary-virtual-specifier'")
+            if txt != orig:
+                p.write_text(txt)
                 fixed += 1
     print(f'Tolerated unknown warning options in {fixed} build scripts', flush=True)
 
