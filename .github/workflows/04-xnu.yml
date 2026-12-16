@@ -68,11 +68,12 @@ jobs:
           xcodebuild -version | grep '^Xcode 16\.4$'
           brew list --versions openssl@3 || brew install openssl@3
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-          for tool in clang mig ctfconvert ld; do
+          for tool in clang mig ld; do
             path=$(xcrun --sdk iphoneos -f "$tool")
-            [[ "$path" == "$DEVELOPER_DIR/"* ]] && test -x "$path" || exit 1
+            [[ "$path" == "$DEVELOPER_DIR/"* ]] && test -x "$path" || { echo "::error::Missing $tool in $DEVELOPER_DIR"; exit 1; }
             echo "$tool=$path"
           done
+          xcrun --sdk iphoneos -f ctfconvert || echo "ctfconvert not present (optional for RELEASE XNU)"
           {
             xcodebuild -version
             xcrun --sdk iphoneos clang --version
