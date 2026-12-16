@@ -23,7 +23,7 @@ env:
 jobs:
   xnu:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 210
     steps:
       - name: Resolve latest successful 03-assets run ID

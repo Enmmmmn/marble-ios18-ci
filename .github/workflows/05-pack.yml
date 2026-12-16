@@ -23,7 +23,7 @@ env:
 jobs:
   pack:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - name: Resolve latest successful run IDs for Stages 01, 02, 03, 04
