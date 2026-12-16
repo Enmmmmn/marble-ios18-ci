@@ -202,7 +202,7 @@ def patch_scripts_for_runner():
 def cmd_prepare():
     unpack_private_firmware()
     import_assets()
-    install_objcopy_shim(resolve_llvm_prefix())
+    install_objcopy_shim(Path(resolve_llvm_prefix()))
     patch_scripts_for_runner()
     llvm_prefix = resolve_llvm_prefix()
     with open('toolchain.txt', 'a') as log:
