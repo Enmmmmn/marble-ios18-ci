@@ -388,7 +388,35 @@ def cmd_kernel():
     # Pass 1: rebuild MarbleUsb bindings with real IOService aliases, incremental relink, and full USB prelink
     print('=== Pass 1: Final 8-core Apple USB relink & MH_FILESET prelink ===', flush=True)
     env1 = {k: v for k, v in os.environ.items() if k != 'MARBLE_SKIP_PRELINK'}
-    run_tee(sys.executable, SCRIPTS / 'build_ios18_native_metal_kernel.py', '--output', out, env=env1)
+    try:
+        run_tee(sys.executable, SCRIPTS / 'build_ios18_native_metal_kernel.py', '--output', out, env=env1)
+    except sp.CalledProcessError:
+        report = out / 'kernel.fileset.json'
+        if report.is_file():
+            try:
+                data = json.loads(report.read_text())
+                detail_obj = {
+                    'mapping_complete': data.get('mapping_complete'),
+                    'missing': data.get('missing'),
+                    'stubbed': data.get('stubbed'),
+                }
+                try:
+                    sys.path.insert(0, str(DEV / 'ios18/sources/XnuPrelink'))
+                    from kc_image import Image
+                    cache_symbols = Image(kc_22h384.read_bytes()).symbols()
+                    by_address = {address: sorted(list(names)) for address, names in cache_symbols.items()}
+                    detail_obj['missing_symbols'] = {
+                        owner: {target: by_address.get(int(target, 16), []) for target in targets}
+                        for owner, targets in (data.get('missing') or {}).items()
+                    }
+                except Exception as exc:
+                    detail_obj['missing_symbols_error'] = repr(exc)
+                detail = json.dumps(detail_obj, indent=1)[:12000]
+            except Exception as exc:
+                detail = f'unreadable fileset report: {exc!r}'
+            enc = detail.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+            print(f'::error title=Fileset Missing::{enc}', flush=True)
+        raise
     validate_prelink(out)
 
     fileset = out / 'kernel.fileset.macho'
