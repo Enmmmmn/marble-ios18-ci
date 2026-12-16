@@ -130,48 +130,47 @@ def hash_raw_dmg(dmg_path: Path) -> dict:
 
 def inspect_dbr_volume_uuid(dbr_path: Path) -> dict:
     """Read DBRDISK1 metadata and extract the APFS Data volume UUID via hdiutil on macOS."""
-    sys.path.insert(0, str(DEV / 'ios18/source/drivers/DarwinBoot/Test'))
+    sys.path.insert(0, str(DEV / 'ios18/sources/DarwinBoot/Test'))
     import packed_ramdisk
+
+    meta, _ = packed_ramdisk.inspect(dbr_path)
+    logical_bytes, extents = packed_ramdisk.regions(dbr_path.read_bytes())
 
     with tempfile.TemporaryDirectory(prefix='dbr-meta-') as td:
         raw_img = Path(td) / 'data.raw'
-        hdr = packed_ramdisk.inspect(dbr_path) if hasattr(packed_ramdisk, 'inspect') else None
-        # Parse DBRDISK1 header directly: magic(8), version(u32), block_size(u32), logical_bytes(u64), range_count(u32)...
-        blob = dbr_path.read_bytes()
-        require(blob[:8] == b'DBRDISK1', 'Expected DBRDISK1 format')
-        ver, blk, logical_bytes, range_count = struct.unpack_from('<IIQI', blob, 8)
-        # Unpack only the initial sparse image (or let packed_ramdisk unpack) to query diskutil for APFS volume UUID
-        packed_ramdisk.unpack(dbr_path, raw_img)
-        attach = plistlib.loads(sp.check_output([
+        with raw_img.open('wb') as handle:
+            handle.truncate(logical_bytes)
+            for offset, data in extents:
+                handle.seek(offset)
+                handle.write(data)
+        attached = sp.check_output([
             'hdiutil', 'attach', '-imagekey', 'diskimage-class=CRawDiskImage',
-            '-nomount', '-readonly', '-noverify', '-noautofsck', '-plist', str(raw_img),
-        ]))
-        dev = attach['system-entities'][0]['dev-entry']
+            '-nomount', '-readonly', '-nobrowse', '-noverify', '-noautofsck', str(raw_img),
+        ], text=True)
+        store = re.match(r'(/dev/disk\d+)', attached).group(1).split('/')[-1]
         vol_uuid = None
         try:
-            apfs_plist = plistlib.loads(sp.check_output(['diskutil', 'apfs', 'list', '-plist', dev]))
+            apfs_plist = plistlib.loads(sp.check_output(['diskutil', 'apfs', 'list', '-plist']))
             for cont in apfs_plist.get('Containers', []):
-                for vol in cont.get('Volumes', []):
-                    if vol.get('Name') == 'Data' or vol.get('APFSVolumeUUID'):
-                        vol_uuid = vol['APFSVolumeUUID'].upper()
-                        break
+                if any(s.get('DeviceIdentifier') == store for s in cont.get('PhysicalStores', [])):
+                    for vol in cont.get('Volumes', []):
+                        if vol.get('Name') == 'Data' or vol.get('APFSVolumeUUID'):
+                            vol_uuid = vol['APFSVolumeUUID'].upper()
+                            break
                 if vol_uuid:
                     break
         finally:
-            sp.run(['hdiutil', 'detach', '-force', dev], check=False)
+            sp.run(['hdiutil', 'detach', '-force', store], check=False)
         require(vol_uuid, 'Could not determine APFS Data volume UUID')
-        # Compute logical SHA256 of unpacked sparse image? Note: packed_ramdisk / make-data-seed uses
-        # file sha256 of seed.dbr + logical_bytes + volume_uuid. Let's also record encoded sha256.
         return {
             'format': 'DBRDISK1',
-            'version': ver,
-            'block_size': blk,
-            'logical_bytes': logical_bytes,
-            'encoded_bytes': dbr_path.stat().st_size,
+            'logical_bytes': meta['bytes'],
+            'logical_sha256': meta['sha256'],
+            'encoded_bytes': meta['encoded_bytes'],
             'first_install': True,
             'source_build': '22H384',
             'volume_uuid': vol_uuid,
-            'sha256': sha256_file(dbr_path),
+            'sha256': meta['encoded_sha256'],
         }
 
 
@@ -322,7 +321,10 @@ def cmd_assets():
                 require(p.exists() and p.resolve().is_relative_to(volume), f'Missing N841OS item: {rel}')
                 tf.add(p, arcname='N841OS/' + rel)
 
-        # 4b. Build fresh DBRDISK1 APFS Data seed (--skip-setup) with chosen logical size
+        # 4b. Stage DarwinBoot (for packed_ramdisk.py) & build fresh DBRDISK1 APFS Data seed
+        from marble_sources import stage_ios18
+        stage_ios18('DarwinBoot', DEV / 'ios18/source/drivers/DarwinBoot')
+        (DEV / 'ios18/source/build').mkdir(parents=True, exist_ok=True)
         seed_dir = DELIVERY / 'data-seed'
         seed_dir.mkdir(parents=True)
         seed_dbr = seed_dir / 'data.dbr'
