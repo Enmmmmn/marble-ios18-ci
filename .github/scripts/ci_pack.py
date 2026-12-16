@@ -26,13 +26,20 @@ MESA_COMMIT = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
 UNIQUE_CHIP_ID = '0x0001ee35c5190001'
 
 
+def resolve_llvm_lld_prefixes():
+    llvm_p = os.getenv('LLVM_PREFIX', '').strip() or sp.check_output(['brew', '--prefix', 'llvm'], text=True).strip()
+    lld_p = os.getenv('LLD_PREFIX', '').strip() or llvm_p
+    return Path(llvm_p), Path(lld_p)
+
+
 def setup_firmware_tools():
     """Prepare firmware/tree, EDK2 BaseTools on macOS, tools/marble-build/bin, and Stage 02 SILICIUM_UEFI.fd."""
     sys.path[:0] = [str(SCRIPTS), str(DEV / 'ios18/source/scripts')]
     from prepare_firmware import prepare as prepare_firmware
 
-    llvm_bin = Path(sp.check_output(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
-    lld_bin = Path(sp.check_output(['brew', '--prefix', 'lld'], text=True).strip()) / 'bin'
+    llvm_prefix, lld_prefix = resolve_llvm_lld_prefixes()
+    llvm_bin = llvm_prefix / 'bin'
+    lld_bin = lld_prefix / 'bin'
     tools_bin = Path('tools/marble-build/bin').resolve()
     tools_bin.mkdir(parents=True, exist_ok=True)
     for name, src_dir in (
@@ -266,8 +273,9 @@ def generate_boot_templates(os_root: Path):
 
 
 def cmd_build_and_pack():
-    # Patch Homebrew LLVM path in build_ios18_native_metal.py
-    llvm_opt = sp.check_output(['brew', '--prefix', 'llvm'], text=True).strip()
+    # Patch LLVM path in build_ios18_native_metal.py
+    llvm_prefix, _ = resolve_llvm_lld_prefixes()
+    llvm_opt = str(llvm_prefix)
     nm_py = SCRIPTS / 'build_ios18_native_metal.py'
     nm_py.write_text(nm_py.read_text().replace('/opt/homebrew/opt/llvm', llvm_opt))
 

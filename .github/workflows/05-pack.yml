@@ -20,6 +20,11 @@ permissions:
 env:
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
   PYTHONDONTWRITEBYTECODE: '1'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+concurrency:
+  group: marble-05-pack
+  cancel-in-progress: true
 jobs:
   pack:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
@@ -72,12 +77,42 @@ jobs:
           test "$HAS_KEY" = true && test "$HAS_FW_REPO" = true && test "$HAS_FW_TOKEN" = true && test "$HAS_FW_SHA" = true
           uname -m
           xcodebuild -version | grep '^Xcode 16\.4$'
-          for pkg in openssl@3 llvm lld mtools nasm; do
+          for pkg in openssl@3 mtools nasm; do
             brew list --versions "$pkg" || brew install "$pkg"
           done
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          LLVM_PREFIX=""
+          LLD_PREFIX=""
+          cand_llvm="$(brew --prefix llvm 2>/dev/null || true)"
+          cand_lld="$(brew --prefix lld 2>/dev/null || true)"
+          if [ -n "$cand_llvm" ] && [ -x "$cand_llvm/bin/llvm-objcopy" ] && [ -n "$cand_lld" ] && [ -x "$cand_lld/bin/lld-link" ]; then
+            LLVM_PREFIX="$cand_llvm"
+            LLD_PREFIX="$cand_lld"
+          else
+            ARCH=$(uname -m)
+            [ "$ARCH" = "arm64" ] && LLVM_ARCH=ARM64 || LLVM_ARCH=X64
+            echo "Downloading prebuilt LLVM 19.1.7 (clang+lld) for macOS-${LLVM_ARCH}..."
+            curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-${LLVM_ARCH}.tar.xz" -o "$RUNNER_TEMP/llvm.tar.xz"
+            mkdir -p "$RUNNER_TEMP/llvm"
+            tar -xJf "$RUNNER_TEMP/llvm.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/llvm"
+            rm -f "$RUNNER_TEMP/llvm.tar.xz"
+            rm -rf "$RUNNER_TEMP/llvm/share" "$RUNNER_TEMP/llvm/libexec" "$RUNNER_TEMP/llvm/lib/"*.a
+            LLVM_PREFIX="$RUNNER_TEMP/llvm"
+            LLD_PREFIX="$RUNNER_TEMP/llvm"
+          fi
+          for t in clang clang++ llvm-lib llvm-rc llvm-objcopy llvm-ar llvm-nm; do
+            test -x "$LLVM_PREFIX/bin/$t" || { echo "::error::Missing $t in $LLVM_PREFIX/bin"; exit 1; }
+          done
+          for t in lld-link ld.lld; do
+            test -x "$LLD_PREFIX/bin/$t" || test -x "$LLVM_PREFIX/bin/$t" || { echo "::error::Missing $t"; exit 1; }
+          done
+          echo "Using LLVM_PREFIX=$LLVM_PREFIX LLD_PREFIX=$LLD_PREFIX"
+          echo "LLVM_PREFIX=$LLVM_PREFIX" >> "$GITHUB_ENV"
+          echo "LLD_PREFIX=$LLD_PREFIX" >> "$GITHUB_ENV"
+          echo "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+          if [ "$LLD_PREFIX" != "$LLVM_PREFIX" ]; then
+            echo "$LLD_PREFIX/bin" >> "$GITHUB_PATH"
+          fi
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           rustc +1.98.0 --version
       - uses: actions/checkout@v4

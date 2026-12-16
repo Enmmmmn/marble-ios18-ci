@@ -80,13 +80,35 @@ def import_assets():
     print('Imported 22H384 IPSW assets and 22G100 USB reference kernelcache', flush=True)
 
 
+def resolve_llvm_prefix() -> str:
+    env_p = os.getenv('LLVM_PREFIX', '').strip()
+    if env_p and (Path(env_p) / 'bin/llvm-objcopy').is_file():
+        return env_p
+    for formula in ('llvm@18', 'llvm'):
+        r = sp.run(['brew', '--prefix', formula], capture_output=True, text=True)
+        cand = r.stdout.strip()
+        if r.returncode == 0 and cand and (Path(cand) / 'bin/llvm-objcopy').is_file():
+            return cand
+    raise RuntimeError('Unable to locate llvm-objcopy / llvm-nm prefix')
+
+
 def patch_scripts_for_runner():
     brew_opt = sp.check_output(['brew', '--prefix'], text=True).strip() + '/opt/'
+    llvm_prefix = resolve_llvm_prefix()
     for name in ('arm64e', 'native_metal_kernel', 'gpu', 'storage'):
         p = SCRIPTS / f'build_ios18_{name}.py'
         txt = p.read_text()
+        txt = txt.replace('/opt/homebrew/opt/llvm', llvm_prefix)
         txt = txt.replace('/opt/homebrew/opt/', brew_opt)
         p.write_text(txt)
+
+    # Patch build_marble_wifi.py which otherwise calls `brew --prefix llvm`
+    wifi_py = SCRIPTS / 'build_marble_wifi.py'
+    wtxt = wifi_py.read_text()
+    old_wifi_llvm = "llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'"
+    new_wifi_llvm = f"llvm = Path({llvm_prefix!r}) / 'bin'"
+    require(old_wifi_llvm in wtxt, 'Unexpected build_marble_wifi.py llvm lookup')
+    wifi_py.write_text(wtxt.replace(old_wifi_llvm, new_wifi_llvm, 1))
 
     # Allow this marble device's verified a730_zap.mbn hash in build_ios18_gpu.py
     gpu_py = SCRIPTS / 'build_ios18_gpu.py'
@@ -143,11 +165,13 @@ def cmd_prepare():
     unpack_private_firmware()
     import_assets()
     patch_scripts_for_runner()
+    llvm_prefix = resolve_llvm_prefix()
     with open('toolchain.txt', 'a') as log:
         for cmd in (
             ['xcodebuild', '-version'],
             ['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'],
-            ['brew', 'list', '--versions', 'llvm', 'bison'],
+            [f'{llvm_prefix}/bin/llvm-objcopy', '--version'],
+            ['bison', '--version'],
             ['git', '-C', str(DEV), 'rev-parse', 'HEAD'],
         ):
             sp.run(cmd, stdout=log, check=True)

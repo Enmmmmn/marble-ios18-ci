@@ -20,6 +20,11 @@ permissions:
 env:
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
   PYTHONDONTWRITEBYTECODE: '1'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+concurrency:
+  group: marble-04-xnu
+  cancel-in-progress: true
 jobs:
   xnu:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
@@ -91,10 +96,30 @@ jobs:
           xcrun lipo "$RUNNER_TEMP/probe.o" -verify_arch arm64e
           command -v cmake || brew install cmake
           command -v ninja || brew install ninja
-          for tool in llvm bison; do
-            brew list --versions "$tool" || brew install "$tool"
-          done
+          brew list --versions bison || brew install bison
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          LLVM_PREFIX=""
+          for cand in "$(brew --prefix llvm@18 2>/dev/null || true)" "$(brew --prefix llvm 2>/dev/null || true)"; do
+            if [ -n "$cand" ] && [ -x "$cand/bin/llvm-objcopy" ] && [ -x "$cand/bin/llvm-nm" ]; then
+              LLVM_PREFIX="$cand"
+              break
+            fi
+          done
+          if [ -z "$LLVM_PREFIX" ]; then
+            ARCH=$(uname -m)
+            [ "$ARCH" = "arm64" ] && LLVM_ARCH=ARM64 || LLVM_ARCH=X64
+            echo "Downloading prebuilt LLVM 19.1.7 for macOS-${LLVM_ARCH}..."
+            curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-19.1.7/LLVM-19.1.7-macOS-${LLVM_ARCH}.tar.xz" -o "$RUNNER_TEMP/llvm.tar.xz"
+            mkdir -p "$RUNNER_TEMP/llvm"
+            tar -xJf "$RUNNER_TEMP/llvm.tar.xz" --strip-components=1 -C "$RUNNER_TEMP/llvm"
+            rm -f "$RUNNER_TEMP/llvm.tar.xz"
+            LLVM_PREFIX="$RUNNER_TEMP/llvm"
+          fi
+          echo "Using LLVM_PREFIX=$LLVM_PREFIX"
+          "$LLVM_PREFIX/bin/llvm-objcopy" --version
+          "$LLVM_PREFIX/bin/llvm-nm" --version
+          echo "LLVM_PREFIX=$LLVM_PREFIX" >> "$GITHUB_ENV"
+          echo "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
         if: steps.resolve.outputs.ready == 'true'
         with:
