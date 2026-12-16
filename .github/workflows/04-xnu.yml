@@ -1,0 +1,164 @@
+name: 04 - XNU arm64e Kernel (22H384, Encrypted)
+on:
+  workflow_dispatch:
+    inputs:
+      assets_run_id:
+        description: 'Optional successful 03-assets run ID (defaults to latest success)'
+        required: false
+        type: string
+  workflow_run:
+    workflows: ["03 - 22H384 Assets & APFS Data Seed (Encrypted)"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/04-xnu.yml'
+      - '.github/scripts/ci_xnu.py'
+permissions:
+  contents: read
+  actions: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  xnu:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 210
+    steps:
+      - name: Resolve latest successful 03-assets run ID
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN: ${{ inputs.assets_run_id }}
+          WR_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_RUN" ]; then
+            RUN_ID="$INPUT_RUN"
+          elif [ -n "$WR_RUN" ]; then
+            RUN_ID="$WR_RUN"
+          else
+            RUN_ID=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/03-assets.yml/runs?status=success&per_page=1" \
+              | python3 -c "import sys,json; r=json.load(sys.stdin).get('workflow_runs',[]); print(r[0]['id'] if r else '')")
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "No completed 03-assets run yet; waiting for workflow_run trigger."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Using 03-assets run ID: $RUN_ID"
+            echo "assets_run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check secrets, Xcode 16.4, and arm64e kernel probe
+        if: steps.resolve.outputs.ready == 'true'
+        env:
+          HAS_KEY: ${{ secrets.ARTIFACT_PASSPHRASE != '' }}
+          HAS_FW_REPO: ${{ secrets.MARBLE_FW_REPO != '' }}
+          HAS_FW_TOKEN: ${{ secrets.MARBLE_FW_TOKEN != '' }}
+          HAS_FW_SHA: ${{ secrets.MARBLE_FW_SHA256 != '' }}
+        run: |
+          set -euo pipefail
+          test "$HAS_KEY" = true || { echo 'Missing ARTIFACT_PASSPHRASE'; exit 1; }
+          test "$HAS_FW_REPO" = true || { echo 'Missing MARBLE_FW_REPO'; exit 1; }
+          test "$HAS_FW_TOKEN" = true || { echo 'Missing MARBLE_FW_TOKEN'; exit 1; }
+          test "$HAS_FW_SHA" = true || { echo 'Missing MARBLE_FW_SHA256'; exit 1; }
+          test "$(uname -m)" = x86_64
+          xcodebuild -version | grep '^Xcode 16\.4$'
+          brew list --versions openssl@3 || brew install openssl@3
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          for tool in clang mig ctfconvert ld; do
+            path=$(xcrun --sdk iphoneos -f "$tool")
+            [[ "$path" == "$DEVELOPER_DIR/"* ]] && test -x "$path" || exit 1
+            echo "$tool=$path"
+          done
+          {
+            xcodebuild -version
+            xcrun --sdk iphoneos clang --version
+            xcrun ld -v 2>&1 | head -n 5
+          } > "$GITHUB_WORKSPACE/toolchain.txt"
+          cat > "$RUNNER_TEMP/probe.c" <<'EOF'
+          #include <ptrauth.h>
+          struct xnu_probe { void * __ptrauth(ptrauth_key_process_independent_data, 1, ptrauth_string_discriminator("probe"), "authenticates-null-values") field; };
+          void *read_field(struct xnu_probe *p) { return p->field; }
+          #if !__has_builtin(__builtin_xnu_type_summary)
+          #error Missing XNU type summary
+          #endif
+          EOF
+          xcrun --sdk iphoneos clang -target arm64e-apple-ios18.0 -mkernel -c "$RUNNER_TEMP/probe.c" -o "$RUNNER_TEMP/probe.o"
+          xcrun lipo "$RUNNER_TEMP/probe.o" -verify_arch arm64e
+          command -v cmake || brew install cmake
+          command -v ninja || brew install ninja
+          for tool in llvm bison; do
+            brew list --versions "$tool" || brew install "$tool"
+          done
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+          path: ci
+          sparse-checkout: .github/scripts
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          repository: FoXLinne/UniXNU_marble
+          ref: 29784c995c5f9e50110e3edcddcf8863d2592d8f
+          path: work/UniXNU-marble
+          sparse-checkout: |
+            /*
+            !firmware/source
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          repository: ${{ secrets.MARBLE_FW_REPO }}
+          token: ${{ secrets.MARBLE_FW_TOKEN }}
+          path: fw-private
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.assets_run_id }}
+          pattern: marble-22H384-assets-*
+          path: incoming
+      - name: Decrypt firmware & assets and patch runner scripts
+        if: steps.resolve.outputs.ready == 'true'
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+          MARBLE_FW_SHA256: ${{ secrets.MARBLE_FW_SHA256 }}
+        run: python ci/.github/scripts/ci_xnu.py prepare
+      - name: Compile XNU 11417.140.69 (Pass-0 cold-start map + Pass-1 8-core Apple USB prelink)
+        if: steps.resolve.outputs.ready == 'true'
+        run: python ci/.github/scripts/ci_xnu.py kernel
+      - name: Show failed build log tails
+        if: failure()
+        run: |
+          for log in outputs/UniXNU_marble/ios18-port/native-metal/kernel/*.log \
+                     outputs/UniXNU_marble/ios18-port/native-metal/kernel/*/*.log \
+                     outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/*.log; do
+            if test -f "$log"; then
+              echo "=== $log ==="
+              tail -n 30 "$log"
+            fi
+          done
+          df -h
+      - name: Encrypt kernel artifact with AES-256-CBC + HMAC-SHA256
+        if: steps.resolve.outputs.ready == 'true'
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: python ci/.github/scripts/ci_xnu.py publish
+      - uses: actions/upload-artifact@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          name: marble-22H384-xnu-${{ github.run_id }}
+          path: upload/
+          if-no-files-found: error
+          retention-days: 3

@@ -1,0 +1,243 @@
+"""Stage 04: Cold-start arm64e XNU 11417.140.69 build + 2-pass USB prelink for marble."""
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess as sp
+import sys
+import tarfile
+import tomllib
+
+from ci_common import (
+    DEV, ROOT, DELIVERY, SCRIPTS,
+    require, sha256_file, run, extract_encrypted_artifact, cipher_archive, publish,
+)
+
+METAL = ROOT / 'ios18-port/native-metal'
+BASE = METAL.parent / 'power-v62-ios18/build'
+USER_A730_ZAP_SHA = '53db85e9f011370a16f2054dc8570a7bd45e806a5b7fe962217a93247b7d04b2'
+
+
+def unpack_private_firmware():
+    enc = Path('fw-private/marble-fw.tar.gz.enc')
+    require(enc.is_file(), f'Missing private firmware archive: {enc}')
+    expected_sha = os.getenv('MARBLE_FW_SHA256', '').strip()
+    require(len(expected_sha) == 64, 'Missing MARBLE_FW_SHA256 secret')
+    actual_sha = sha256_file(enc)
+    require(actual_sha == expected_sha, f'Firmware archive SHA mismatch: {actual_sha}')
+
+    tar_path = Path(os.environ['RUNNER_TEMP']) / 'fw-private.tar.gz'
+    cipher_archive(enc, tar_path, decrypt=True)
+    fw_out = Path(os.environ['RUNNER_TEMP']) / 'fw-extracted'
+    fw_out.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(tar_path) as tf:
+        tf.extractall(fw_out, filter='data')
+    tar_path.unlink(missing_ok=True)
+
+    dest = Path('work/UniXNU/.cache/firmware/marble')
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in ('adsp2.mbn', 'gmu_gen70000.bin', 'a730_sqe.fw', 'a730_zap.mbn'):
+        src = fw_out / 'vendor-fw' / name
+        require(src.is_file(), f'Missing vendor firmware file: {name}')
+        shutil.copyfile(src, dest / name)
+        print(f'Staged firmware {name}: {sha256_file(dest / name)} ({(dest / name).stat().st_size} bytes)', flush=True)
+
+
+def import_assets():
+    folders = list(Path('incoming').glob('marble-22H384-assets-*'))
+    require(len(folders) == 1, f'Expected exactly one assets artifact folder, got {folders}')
+    extracted = Path(os.environ['RUNNER_TEMP']) / 'assets-extracted'
+    extract_encrypted_artifact(folders[0], extracted)
+
+    profile = tomllib.loads((DEV / 'profiles/ios-18.7.11-22H384.toml').read_text())
+    usb = json.loads((DEV / 'profiles/usb-xdci-22G100.json').read_text())
+
+    ipsw_dest = BASE / 'ipsw/22H384'
+    ipsw_dest.mkdir(parents=True, exist_ok=True)
+    for name, digest in {
+        **profile['ipsw']['sha256'],
+        'kernelcache.decompressed': usb['target_kernelcache_sha256'],
+    }.items():
+        src = extracted / 'ipsw/22H384' / name
+        require(src.is_file() and sha256_file(src) == digest, f'Asset verify failed: {name}')
+        shutil.copyfile(src, ipsw_dest / name)
+
+    usb_src = extracted / 'usb-22G100/kernelcache.decompressed'
+    usb_dst = Path(usb['source'])
+    usb_dst.parent.mkdir(parents=True, exist_ok=True)
+    require(usb_src.is_file() and sha256_file(usb_src) == usb['kernelcache_sha256'], '22G100 USB ref mismatch')
+    shutil.copyfile(usb_src, usb_dst)
+
+    # Link outputs/UniXNU_marble/ios18_arm64e/ipsw -> BASE/ipsw
+    arm_ipsw = ROOT / 'ios18_arm64e/ipsw'
+    arm_ipsw.parent.mkdir(parents=True, exist_ok=True)
+    if arm_ipsw.is_symlink() or arm_ipsw.exists():
+        arm_ipsw.unlink()
+    arm_ipsw.symlink_to((BASE / 'ipsw').resolve(), target_is_directory=True)
+    print('Imported 22H384 IPSW assets and 22G100 USB reference kernelcache', flush=True)
+
+
+def patch_scripts_for_runner():
+    brew_opt = sp.check_output(['brew', '--prefix'], text=True).strip() + '/opt/'
+    for name in ('arm64e', 'native_metal_kernel', 'gpu', 'storage'):
+        p = SCRIPTS / f'build_ios18_{name}.py'
+        txt = p.read_text()
+        txt = txt.replace('/opt/homebrew/opt/', brew_opt)
+        p.write_text(txt)
+
+    # Allow this marble device's verified a730_zap.mbn hash in build_ios18_gpu.py
+    gpu_py = SCRIPTS / 'build_ios18_gpu.py'
+    gtxt = gpu_py.read_text()
+    old_check = "if sha(path) != expected:\n            raise RuntimeError(f'A725 firmware differs: {file}')"
+    new_check = (
+        f"allowed = {{expected}} | ({{'{USER_A730_ZAP_SHA}'}} if file == 'a730_zap.mbn' else set())\n"
+        f"        if sha(path) not in allowed:\n"
+        f"            raise RuntimeError(f'A725 firmware differs: {{file}} ({{sha(path)}})' )"
+    )
+    require(old_check in gtxt, 'Unexpected build_ios18_gpu.py hash check layout')
+    gpu_py.write_text(gtxt.replace(old_check, new_check, 1))
+
+    # Bump MAKEJOBS slightly for 4-core macos-15-intel runner
+    arm_py = SCRIPTS / 'build_ios18_arm64e.py'
+    atxt = arm_py.read_text()
+    atxt = atxt.replace("JOBS='2'", "JOBS='4'").replace("'MAKEJOBS=-j2'", "'MAKEJOBS=-j3'")
+    arm_py.write_text(atxt)
+
+    # Support cold-start Pass-0 when kernel.fileset.map.json does not exist yet
+    usb_py = SCRIPTS / 'build_ios18_usb.py'
+    utxt = usb_py.read_text()
+    old_map = "core_map = json.loads((root / 'kernel.fileset.map.json').read_text())"
+    new_map = (
+        "map_file = root / 'kernel.fileset.map.json'\n"
+        "    core_map = json.loads(map_file.read_text()) if map_file.is_file() else None"
+    )
+    old_alias = "aliases[name] = core_map['functions'][hex(target)]['name']"
+    new_alias = (
+        "if core_map is not None:\n"
+        "                        aliases[name] = core_map['functions'][hex(target)]['name']\n"
+        "                    else:\n"
+        "                        result[name] = target"
+    )
+    require(old_map in utxt and old_alias in utxt, 'Unexpected build_ios18_usb.py structure')
+    usb_py.write_text(utxt.replace(old_map, new_map, 1).replace(old_alias, new_alias, 1))
+
+    # Allow Pass-0 to stop right before prelink via MARBLE_SKIP_PRELINK=1
+    kpy = SCRIPTS / 'build_ios18_native_metal_kernel.py'
+    ktxt = kpy.read_text()
+    marker = "    subprocess.run([sys.executable, DEVICE / 'scripts/build_ios18_arm64e.py', 'prelink', '--output', out],"
+    guard = (
+        "    if os.getenv('MARBLE_SKIP_PRELINK') == '1':\n"
+        "        print('Pass-0 complete: stopping before prelink to generate kernel.fileset.map.json', flush=True)\n"
+        "        return\n"
+    ) + marker
+    require(marker in ktxt, 'Unexpected build_ios18_native_metal_kernel.py prelink line')
+    if 'import os\n' not in ktxt:
+        ktxt = 'import os\n' + ktxt
+    kpy.write_text(ktxt.replace(marker, guard, 1))
+
+
+def cmd_prepare():
+    unpack_private_firmware()
+    import_assets()
+    patch_scripts_for_runner()
+    with open('toolchain.txt', 'a') as log:
+        for cmd in (
+            ['xcodebuild', '-version'],
+            ['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'],
+            ['brew', 'list', '--versions', 'llvm', 'bison'],
+            ['git', '-C', str(DEV), 'rev-parse', 'HEAD'],
+        ):
+            sp.run(cmd, stdout=log, check=True)
+
+
+def cmd_kernel():
+    sys.path[:0] = [str(SCRIPTS), str(DEV / 'ios18/source/scripts')]
+    from build_ios18_arm64e import checkout, validate_prelink
+
+    profile = tomllib.loads((DEV / 'profiles/ios-18.7.11-22H384.toml').read_text())
+    usb = json.loads((DEV / 'profiles/usb-xdci-22G100.json').read_text())
+    out = METAL / 'kernel'
+    out.mkdir(parents=True, exist_ok=True)
+
+    run(sys.executable, SCRIPTS / 'prepare_sources.py', '--output', BASE)
+    for name, folder, tag, commit in (
+        ('IOHIDFamily', 'IOHIDFamily', 'IOHIDFamily-2238.120.5', 'e31e90a24c27ad6cbe981650d12a1a4124065b03'),
+        ('IOStorageFamily', 'IOStorageFamily-323', 'IOStorageFamily-323', '1b96f8f04b9dff4dc0277ac43625bf694e62c5aa'),
+    ):
+        checkout(BASE / folder, f'https://github.com/apple-oss-distributions/{name}.git', commit, tag)
+    checkout(
+        BASE / 'xnu',
+        'https://github.com/apple-oss-distributions/xnu.git',
+        profile['os']['xnu_revision'],
+        'xnu-' + profile['os']['xnu_version'],
+    )
+
+    core_map_path = ROOT / 'ios18_arm64e/kernel.fileset.map.json'
+    kc_22h384 = BASE / 'ipsw/22H384/kernelcache.decompressed'
+
+    # Pass 0: cold-start compile kernel.native.macho and match against 22H384 to generate kernel.fileset.map.json
+    if not core_map_path.is_file():
+        print('=== Pass 0: Cold-start XNU compile to generate kernel.fileset.map.json ===', flush=True)
+        env0 = dict(os.environ, MARBLE_SKIP_PRELINK='1')
+        run(sys.executable, SCRIPTS / 'build_ios18_native_metal_kernel.py', '--output', out, env=env0)
+        native = out / 'kernel.native.macho'
+        require(native.is_file(), 'Pass 0 did not produce kernel.native.macho')
+        sys.path.insert(0, str(DEV / 'ios18/sources/XnuPrelink'))
+        from fileset_match import match_images
+        print('=== Running fileset_match.match_images(22H384, kernel.native.macho) ===', flush=True)
+        pairing = match_images(kc_22h384.read_bytes(), native.read_bytes())
+        require(pairing.get('functions'), 'Pass 0 fileset_match produced empty function map')
+        core_map_path.parent.mkdir(parents=True, exist_ok=True)
+        core_map_path.write_text(json.dumps(pairing, indent=1) + '\n')
+        print(f'Generated {core_map_path}: {len(pairing["functions"])} matched functions', flush=True)
+
+    # Pass 1: rebuild MarbleUsb bindings with real IOService aliases, incremental relink, and full USB prelink
+    print('=== Pass 1: Final 8-core Apple USB relink & MH_FILESET prelink ===', flush=True)
+    env1 = {k: v for k, v in os.environ.items() if k != 'MARBLE_SKIP_PRELINK'}
+    run(sys.executable, SCRIPTS / 'build_ios18_native_metal_kernel.py', '--output', out, env=env1)
+    validate_prelink(out)
+
+    fileset = out / 'kernel.fileset.macho'
+    with fileset.open('rb') as f:
+        magic, cpu, sub, kind = struct.unpack('<4I', f.read(16))
+    require((magic, cpu, sub & 0xffffff, kind) == (0xfeedfacf, 0x100000c, 2, 12),
+            f'Expected arm64e MH_FILESET, got {(hex(magic), hex(cpu), hex(sub), kind)}')
+
+    if DELIVERY.exists():
+        shutil.rmtree(DELIVERY)
+    DELIVERY.mkdir(parents=True)
+    for name in (
+        'kernel.fileset.macho',
+        'kernel.native.macho',
+        'kernel.fileset.json',
+        'kernel.layout.json',
+        'kernel-manifest.json',
+        'kernel.fileset.map.json',
+        'kernel.usb-base.map.json',
+    ):
+        src = out / name
+        if src.is_file():
+            shutil.copyfile(src, DELIVERY / name)
+    shutil.copyfile(core_map_path, DELIVERY / 'core-22H384.fileset.map.json')
+    shutil.copyfile(BASE / 'xnu-patches.list', DELIVERY / 'xnu-patches.list')
+    shutil.copyfile('toolchain.txt', DELIVERY / 'toolchain.txt')
+
+    summary = [
+        f'# Marble 22H384 XNU Kernel | run {os.getenv("GITHUB_RUN_ID", "local")}',
+        f'- kernel.fileset.macho: {fileset.stat().st_size} bytes ({sha256_file(fileset)[:16]}...)',
+        f'- kernel.native.macho: {(out / "kernel.native.macho").stat().st_size} bytes',
+    ]
+    (DELIVERY / 'REPORT.md').write_text('\n'.join(summary) + '\n')
+    files = sorted(p for p in DELIVERY.rglob('*') if p.is_file())
+    (DELIVERY / 'SHA256SUMS').write_text(
+        ''.join(f'{sha256_file(p)}  {p.relative_to(DELIVERY).as_posix()}\n' for p in files)
+    )
+    run('shasum', '-a', '256', '-c', 'SHA256SUMS', cwd=DELIVERY)
+
+
+if __name__ == '__main__':
+    mode = sys.argv[1]
+    {'prepare': cmd_prepare, 'kernel': cmd_kernel, 'publish': publish}[mode]()
