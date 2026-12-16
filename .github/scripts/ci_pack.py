@@ -14,7 +14,7 @@ import urllib.request
 
 from ci_common import (
     DEV, ROOT, DELIVERY, SCRIPTS,
-    require, sha256_file, run, extract_encrypted_artifact, cipher_archive, publish,
+    require, sha256_file, run, install_objcopy_shim, extract_encrypted_artifact, cipher_archive, publish,
 )
 
 METAL = ROOT / 'ios18-port/native-metal'
@@ -304,6 +304,7 @@ def generate_boot_templates(os_root: Path):
 def cmd_build_and_pack():
     # Patch LLVM path in build_ios18_native_metal.py
     llvm_prefix, _ = resolve_llvm_lld_prefixes()
+    llvm_prefix = install_objcopy_shim(llvm_prefix)
     llvm_opt = str(llvm_prefix)
     nm_py = SCRIPTS / 'build_ios18_native_metal.py'
     nm_py.write_text(nm_py.read_text().replace('/opt/homebrew/opt/llvm', llvm_opt))

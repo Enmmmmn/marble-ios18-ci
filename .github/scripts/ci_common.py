@@ -41,6 +41,45 @@ def run(*args, **kwargs):
     return sp.run([str(a) for a in args], check=True, **kwargs)
 
 
+def install_objcopy_shim(llvm_prefix: Path) -> Path:
+    """Install an LLVM prefix shim whose llvm-objcopy also supports Mach-O --globalize-symbol.
+
+    LLVM 18/19 rejects --globalize-symbol for Mach-O; the shim forwards to the real tool
+    without that option and then sets Mach-O::N_EXT on the requested symbols itself.
+    """
+    if (llvm_prefix / '.marble-shim').is_file():
+        return llvm_prefix
+    shim_root = Path(os.environ.get('RUNNER_TEMP') or tempfile.gettempdir()) / 'marble-llvm-shim'
+    real_objcopy = (llvm_prefix / 'bin' / 'llvm-objcopy').resolve()
+    require(real_objcopy.is_file(), f'Missing llvm-objcopy at {real_objcopy}')
+    shim_bin = shim_root / 'bin'
+    if shim_bin.exists():
+        shutil.rmtree(shim_bin)
+    shim_bin.mkdir(parents=True)
+    for entry in sorted((llvm_prefix / 'bin').iterdir()):
+        if entry.name == 'llvm-objcopy':
+            continue
+        (shim_bin / entry.name).symlink_to(entry.resolve())
+    template = (Path(__file__).resolve().parent / 'llvm_objcopy_shim.py').read_text()
+    wrapper = shim_bin / 'llvm-objcopy'
+    wrapper.write_text(template.replace('@REAL_OBJCOPY@', str(real_objcopy)))
+    wrapper.chmod(0o755)
+    (shim_root / '.marble-shim').write_text(str(llvm_prefix) + '\n')
+    os.environ['LLVM_PREFIX'] = str(shim_root)
+    os.environ['MARBLE_REAL_LLVM_OBJCOPY'] = str(real_objcopy)
+    target = os.environ.get('GITHUB_ENV')
+    if target:
+        with open(target, 'a') as f:
+            f.write(f'LLVM_PREFIX={shim_root}\n')
+            f.write(f'MARBLE_REAL_LLVM_OBJCOPY={real_objcopy}\n')
+    target = os.environ.get('GITHUB_PATH')
+    if target:
+        with open(target, 'a') as f:
+            f.write(f'{shim_bin}\n')
+    print(f'Installed llvm-objcopy shim: {shim_root} (real={llvm_prefix})', flush=True)
+    return shim_root
+
+
 def compute_mac(path: Path, password: str) -> str:
     with path.open('rb') as f:
         salt_hdr = f.read(16)

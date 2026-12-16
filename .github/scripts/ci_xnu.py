@@ -13,7 +13,7 @@ import tomllib
 
 from ci_common import (
     DEV, ROOT, DELIVERY, SCRIPTS,
-    require, sha256_file, run, extract_encrypted_artifact, cipher_archive, publish,
+    require, sha256_file, run, install_objcopy_shim, extract_encrypted_artifact, cipher_archive, publish,
 )
 
 METAL = ROOT / 'ios18-port/native-metal'
@@ -202,6 +202,7 @@ def patch_scripts_for_runner():
 def cmd_prepare():
     unpack_private_firmware()
     import_assets()
+    install_objcopy_shim(resolve_llvm_prefix())
     patch_scripts_for_runner()
     llvm_prefix = resolve_llvm_prefix()
     with open('toolchain.txt', 'a') as log:
