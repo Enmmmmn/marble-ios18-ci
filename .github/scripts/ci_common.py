@@ -112,20 +112,22 @@ def hash_raw_dmg(dmg_path: Path) -> dict:
             break
     require(dev is not None, f'Could not attach {dmg_path} for raw hashing')
     raw_dev = dev.replace('/dev/disk', '/dev/rdisk')
-    h = hashlib.sha256()
-    done = 0
-    chunk = 8 * 1024 * 1024
+    hash_py = (
+        'import hashlib, sys; p, n = sys.argv[1], int(sys.argv[2]); '
+        'h = hashlib.sha256(); d = 0; c = 8*1024*1024\n'
+        'with open(p, "rb", buffering=0) as f:\n'
+        '  while d < n:\n'
+        '    b = f.read(min(c, n - d))\n'
+        '    assert len(b) == min(c, n - d), f"short read {d}"\n'
+        '    h.update(b); d += len(b)\n'
+        'print(h.hexdigest())'
+    )
     try:
-        with open(raw_dev, 'rb', buffering=0) as f:
-            while done < total_bytes:
-                want = min(chunk, total_bytes - done)
-                buf = f.read(want)
-                require(len(buf) == want, f'Short read from {raw_dev} at {done}')
-                h.update(buf)
-                done += want
+        digest = sp.check_output(['sudo', sys.executable, '-c', hash_py, raw_dev, str(total_bytes)], text=True).strip()
     finally:
         sp.run(['hdiutil', 'detach', '-force', dev], check=False)
-    return {'raw_bytes': total_bytes, 'raw_sha256': h.hexdigest()}
+    require(len(digest) == 64, f'Unexpected raw digest for {dmg_path}: {digest}')
+    return {'raw_bytes': total_bytes, 'raw_sha256': digest}
 
 
 def inspect_dbr_volume_uuid(dbr_path: Path) -> dict:
@@ -249,18 +251,23 @@ def cmd_assets():
     # 2. Fetch 22G100 USB donor kernelcache
     fetch_usb_22g100(usb_profile)
 
-    # 3. Decrypt OS & Cryptex1,SystemOS DMGs, hash their raw APFS disks for SHNGROOT
+    # 3. Decrypt OS & Cryptex1,SystemOS DMGs, delete .aea immediately to save disk, hash raw APFS disks
     records = {}
     system_dmg = None
+    qc_fallback = Path(os.environ['RUNNER_TEMP']) / 'QuartzCore.default.metallib'
     for component, expected_aea, trust_key in (
-        ('OS', '094-31934-044.dmg.aea', 'StaticTrustCache'),
         ('Cryptex1,SystemOS', '094-32062-044.dmg.aea', 'Cryptex1,SystemTrustCache'),
+        ('OS', '094-31934-044.dmg.aea', 'StaticTrustCache'),
     ):
         name = Path(src.member(component)).name
         require(name == expected_aea, f'Unexpected DMG member for {component}: {name}')
         trust = src.extract(trust_key)
         require(sha256_file(trust) == profile['ipsw']['sha256'][name + '.trustcache'], f'TrustCache mismatch: {component}')
         dmg = src.disk_image(component)
+        # Immediately remove .aea archive to conserve runner disk space!
+        aea_file = dmg.with_name(dmg.name + '.aea')
+        if aea_file.is_file():
+            aea_file.unlink()
         raw_info = hash_raw_dmg(dmg)
         records[component] = {
             'member': name,
@@ -272,10 +279,24 @@ def cmd_assets():
         if component == 'OS':
             system_dmg = dmg
         else:
-            # Free runner disk space immediately after hashing Cryptex raw disk
+            # Check if QuartzCore default.metallib lives in Cryptex1,SystemOS before deleting it
+            cmnt = Path(os.environ['RUNNER_TEMP']) / 'cryptex-mnt'
+            cmnt.mkdir(parents=True, exist_ok=True)
+            cpl = plistlib.loads(sp.check_output([
+                'hdiutil', 'attach', '-readonly', '-nobrowse', '-plist', '-mountroot', str(cmnt), str(dmg),
+            ]))
+            cdev = next(e['dev-entry'] for e in cpl['system-entities'] if 'dev-entry' in e)
+            try:
+                for ent in cpl['system-entities']:
+                    mp = ent.get('mount-point')
+                    if mp:
+                        cand = Path(mp) / 'System/Library/Frameworks/QuartzCore.framework/default.metallib'
+                        if cand.is_file():
+                            shutil.copyfile(cand, qc_fallback)
+                            break
+            finally:
+                sp.run(['hdiutil', 'detach', '-force', cdev], check=False)
             dmg.unlink(missing_ok=True)
-            aea_file = dmg.with_suffix('.dmg.aea')
-            aea_file.unlink(missing_ok=True)
 
     (DELIVERY / 'volumes.json').write_text(json.dumps(records, indent=2) + '\n')
 
@@ -310,7 +331,6 @@ def cmd_assets():
             'usr/sbin/bluetoothd',
             'System/Library/Audio/Plug-Ins/HAL',
             'Library/Audio/Tunings/N841',
-            'System/Library/Frameworks/QuartzCore.framework/default.metallib',
             'System/Library/PrivateFrameworks/ControlCenterUI.framework/DefaultModuleSettings~iphone.plist',
             'System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat',
             'Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection',
@@ -320,6 +340,14 @@ def cmd_assets():
                 p = volume / rel
                 require(p.exists() and p.resolve().is_relative_to(volume), f'Missing N841OS item: {rel}')
                 tf.add(p, arcname='N841OS/' + rel)
+            qc_rel = 'System/Library/Frameworks/QuartzCore.framework/default.metallib'
+            qc_src = volume / qc_rel
+            if qc_src.is_file():
+                tf.add(qc_src, arcname='N841OS/' + qc_rel)
+            elif qc_fallback.is_file():
+                tf.add(qc_fallback, arcname='N841OS/' + qc_rel)
+            else:
+                raise FileNotFoundError(f'Missing {qc_rel} in both OS and Cryptex1,SystemOS')
 
         # 4b. Stage DarwinBoot (for packed_ramdisk.py) & build fresh DBRDISK1 APFS Data seed
         from marble_sources import stage_ios18
@@ -381,8 +409,16 @@ def cmd_assets():
 
 if __name__ == '__main__':
     mode = sys.argv[1]
-    {
-        'assets': cmd_assets,
-        'publish': publish,
-        'cleanup': cleanup_mounts,
-    }[mode]()
+    try:
+        {
+            'assets': cmd_assets,
+            'publish': publish,
+            'cleanup': cleanup_mounts,
+        }[mode]()
+    except Exception as exc:
+        import traceback
+        tb = traceback.format_exc()
+        print(tb, flush=True)
+        msg = f'{type(exc).__name__}: {exc}'.replace('\n', ' ')
+        print(f'::error::{msg}', flush=True)
+        sys.exit(1)
