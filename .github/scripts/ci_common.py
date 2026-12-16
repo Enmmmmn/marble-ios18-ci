@@ -322,8 +322,8 @@ def cmd_assets():
         require((info['ProductVersion'], info['ProductBuildVersion']) == ('18.7.11', '22H384'),
                 'Unexpected SystemVersion.plist')
 
-        # 4a. Extract all N841OS files required by Haptics, Bluetooth, Wi-Fi, NativeMetal, and Phone Resources
-        os_items = (
+        # 4a. Extract required N841OS files (+ optional phone resources / QuartzCore metallib)
+        required_os_items = (
             'sbin/launchd',
             'System/Library/CoreServices/SystemVersion.plist',
             'System/Library/xpc/launchd.plist',
@@ -331,23 +331,35 @@ def cmd_assets():
             'usr/sbin/bluetoothd',
             'System/Library/Audio/Plug-Ins/HAL',
             'Library/Audio/Tunings/N841',
+        )
+        optional_os_items = (
             'System/Library/PrivateFrameworks/ControlCenterUI.framework/DefaultModuleSettings~iphone.plist',
             'System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat',
             'Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection',
         )
         with tarfile.open(DELIVERY / 'N841OS-min.tar.gz', 'w:gz', dereference=False) as tf:
-            for rel in os_items:
+            for rel in required_os_items:
                 p = volume / rel
-                require(p.exists() and p.resolve().is_relative_to(volume), f'Missing N841OS item: {rel}')
+                require(p.exists() and p.resolve().is_relative_to(volume), f'Missing required N841OS item: {rel}')
                 tf.add(p, arcname='N841OS/' + rel)
+            for rel in optional_os_items:
+                p = volume / rel
+                if p.exists() and p.resolve().is_relative_to(volume):
+                    tf.add(p, arcname='N841OS/' + rel)
+                else:
+                    print(f'Optional N841OS item absent (OK on iOS 18 native phone OS): {rel}', flush=True)
             qc_rel = 'System/Library/Frameworks/QuartzCore.framework/default.metallib'
-            qc_src = volume / qc_rel
-            if qc_src.is_file():
-                tf.add(qc_src, arcname='N841OS/' + qc_rel)
-            elif qc_fallback.is_file():
-                tf.add(qc_fallback, arcname='N841OS/' + qc_rel)
+            qc_candidates = [
+                volume / qc_rel,
+                *list((volume / 'System/Library/Frameworks/QuartzCore.framework').glob('*.metallib')),
+                qc_fallback,
+            ]
+            qc_found = next((c for c in qc_candidates if c.is_file()), None)
+            if qc_found:
+                tf.add(qc_found, arcname='N841OS/' + qc_rel)
+                print(f'Included QuartzCore metallib from {qc_found}', flush=True)
             else:
-                raise FileNotFoundError(f'Missing {qc_rel} in both OS and Cryptex1,SystemOS')
+                print('Optional QuartzCore.metallib absent (NativeMetal compiles shaders directly from OS)', flush=True)
 
         # 4b. Stage DarwinBoot (for packed_ramdisk.py) & build fresh DBRDISK1 APFS Data seed
         from marble_sources import stage_ios18

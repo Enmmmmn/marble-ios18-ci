@@ -176,24 +176,30 @@ def build_cold_start_resources_addon(assets_dir: Path, os_root: Path):
 
     qc_metallib = os_root / 'System/Library/Frameworks/QuartzCore.framework/default.metallib'
     ci_header = assets_dir / 'CIKernelMetalLib.h'
-    require(qc_metallib.is_file() and ci_header.is_file(), 'Missing QuartzCore.metallib or CIKernelMetalLib.h')
+    require(ci_header.is_file(), 'Missing CIKernelMetalLib.h')
 
     base_addon = assets_dir / 'base-minimal.gpuaddon'
     entries = {
-        'addons/NativeAdrenoMetal.bundle/QuartzCore.metallib': (0o644, qc_metallib.read_bytes()),
         'addons/NativeAdrenoMetal.bundle/CIKernelMetalLib.h': (0o644, ci_header.read_bytes()),
         'addons/NativeAdrenoMetal.publish': (0o644, b'1\n'),
     }
+    if qc_metallib.is_file():
+        entries['addons/NativeAdrenoMetal.bundle/QuartzCore.metallib'] = (0o644, qc_metallib.read_bytes())
     pack_addon(entries, base_addon)
 
     res_addon = METAL / 'inputs/resources.gpuaddon'
     res_addon.parent.mkdir(parents=True, exist_ok=True)
-    run(
-        sys.executable, SCRIPTS / 'prepare_phone_resources.py',
-        '--ios-root', os_root,
-        '--addon', base_addon,
-        '--output', res_addon,
-    )
+    cc_plist = os_root / 'System/Library/PrivateFrameworks/ControlCenterUI.framework/DefaultModuleSettings~iphone.plist'
+    if cc_plist.is_file():
+        run(
+            sys.executable, SCRIPTS / 'prepare_phone_resources.py',
+            '--ios-root', os_root,
+            '--addon', base_addon,
+            '--output', res_addon,
+        )
+    else:
+        print('iOS 18 native phone OS already has phone layouts; using base-minimal.gpuaddon directly', flush=True)
+        shutil.copyfile(base_addon, res_addon)
     print(f'Built cold-start {res_addon}: {res_addon.stat().st_size} bytes', flush=True)
 
 
