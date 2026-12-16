@@ -76,6 +76,9 @@ jobs:
           set -euo pipefail
           test "$HAS_KEY" = true && test "$HAS_FW_REPO" = true && test "$HAS_FW_TOKEN" = true && test "$HAS_FW_SHA" = true
           uname -m
+          df -h
+          sudo rm -rf /Applications/Xcode_26.*.app /Applications/Xcode_16.[0123]*.app || true
+          df -h
           xcodebuild -version | grep '^Xcode 16\.4$'
           for pkg in openssl@3 mtools nasm; do
             brew list --versions "$pkg" || brew install "$pkg"
@@ -183,14 +186,26 @@ jobs:
       - name: Show failed build log tails
         if: failure()
         run: |
-          for log in outputs/UniXNU_marble/ios18-port/native-metal/uefi-apps/build.log \
-                     work/UniXNU-marble/ios18/sources/Ath12kWifi/out/wpa-ios/build.log; do
-            if test -f "$log"; then
-              echo "=== $log ==="
-              tail -n 40 "$log"
-            fi
-          done
-          df -h
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          logs = []
+          for root in (Path('outputs'), Path('work')):
+              if root.exists():
+                  logs += [p for p in root.rglob('*.log') if p.is_file() and p.stat().st_size > 0]
+          logs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+          df_out = subprocess.check_output(['df', '-h'], text=True)
+          print(df_out, flush=True)
+          chunks = ['DISK:\n' + '\n'.join(df_out.splitlines()[:4])]
+          for p in logs[:6]:
+              txt = p.read_text(errors='replace')
+              tail = '\n'.join(txt.splitlines()[-40:])
+              print(f'=== {p} ({p.stat().st_size} bytes) ===\n{tail}\n', flush=True)
+              chunks.append(f'LOG {p}:\n{tail}')
+          msg = '\n---\n'.join(chunks)[-12000:]
+          enc = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+          print(f'::error title=Stage05 Failure Logs::{enc}', flush=True)
+          PY
       - name: Encrypt final boot package with AES-256-CBC + HMAC-SHA256
         if: steps.resolve.outputs.ready == 'true'
         env:

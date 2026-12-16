@@ -26,6 +26,35 @@ MESA_COMMIT = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
 UNIQUE_CHIP_ID = '0x0001ee35c5190001'
 
 
+def run_tee(*args):
+    """Run a build subprocess, stream its output, and surface the tail as an error annotation."""
+    print('+', ' '.join(str(a) for a in args[:10]), ('...' if len(args) > 10 else ''), flush=True)
+    tail = []
+    proc = sp.Popen([str(a) for a in args], stdout=sp.PIPE, stderr=sp.STDOUT, text=True,
+                    errors='replace', bufsize=1)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        tail.append(line.rstrip('\r\n'))
+        if len(tail) > 80:
+            tail.pop(0)
+    rc = proc.wait()
+    if rc != 0:
+        msg = '\n'.join(tail[-40:])
+        enc = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+        print(f'::error title=Stage05 Subprocess Tail (rc={rc})::{enc}', flush=True)
+        logs = sorted(ROOT.rglob('*.log'), key=lambda p: p.stat().st_mtime, reverse=True) if ROOT.exists() else []
+        for lp in logs[:2]:
+            lines = [x.rstrip('\r\n') for x in lp.read_text(errors='replace').splitlines() if x.strip()]
+            if not lines:
+                continue
+            lmsg = '\n'.join(lines[-30:])
+            lenc = lmsg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+            print(f'::error title=Stage05 Log {lp.name}::{lenc}', flush=True)
+        raise sp.CalledProcessError(rc, [str(a) for a in args])
+
+
 def resolve_llvm_lld_prefixes():
     llvm_p = os.getenv('LLVM_PREFIX', '').strip() or sp.check_output(['brew', '--prefix', 'llvm'], text=True).strip()
     lld_p = os.getenv('LLD_PREFIX', '').strip() or llvm_p
@@ -78,7 +107,7 @@ def setup_firmware_tools():
     basetools_c = tree / 'Mu_Basecore/BaseTools/Source/C'
     if not (basetools_c / 'bin/GenFw').is_file():
         print('=== Compiling EDK2 BaseTools/Source/C on macOS ===', flush=True)
-        run('make', '-C', basetools_c, '-j4')
+        run_tee('make', '-C', basetools_c, '-j4')
     require((basetools_c / 'bin/GenFw').is_file(), 'EDK2 BaseTools GenFw build failed')
     print(f'UEFI platform ready: {platform}', flush=True)
 
@@ -285,7 +314,7 @@ def cmd_build_and_pack():
     # 1. Build cold-start resources.gpuaddon & compile NativeMetal (Adreno 725 GPU + MarblePhoneUI.dylib)
     build_cold_start_resources_addon(assets_dir, os_root)
     print('=== Building NativeMetal (Rust 1.98.0 + Mesa arm64e + MarblePhoneUI.dylib) ===', flush=True)
-    run(sys.executable, SCRIPTS / 'build_ios18_native_metal.py', '--no-seed-pack', '--output', USERSPACE_DIR)
+    run_tee(sys.executable, SCRIPTS / 'build_ios18_native_metal.py', '--no-seed-pack', '--output', USERSPACE_DIR)
 
     # Symlink KERNEL_DIR/gpu -> ../userspace
     kgpu = KERNEL_DIR / 'gpu'
@@ -301,13 +330,13 @@ def cmd_build_and_pack():
     hal_rt = METAL / 'hal-runtime'
     bt_rt = METAL / 'bt-runtime'
     print('=== Building Wi-Fi userspace (unixnu-wpa_supplicant) ===', flush=True)
-    run(sys.executable, SCRIPTS / 'build_marble_wifi_userspace.py',
+    run_tee(sys.executable, SCRIPTS / 'build_marble_wifi_userspace.py',
         '--component', DEV / 'ios18/sources/Ath12kWifi',
         '--os-root', os_root,
         '--output', wifi_rt)
 
     print('=== Building Haptics/Audio HAL (MarbleHaptics.driver) ===', flush=True)
-    run(sys.executable, SCRIPTS / 'build_marble_haptics.py',
+    run_tee(sys.executable, SCRIPTS / 'build_marble_haptics.py',
         '--os-root', os_root,
         '--output', hal_rt,
         '--virtual-actuator', '--route-snapshots', '--speaker-transport', 'builtin')
@@ -339,7 +368,7 @@ def cmd_build_and_pack():
     stage1 = METAL / 'pack-stage1'
     uefi_work = METAL / 'uefi-apps'
     print('=== Packing Stage 1 temporary boot image ===', flush=True)
-    run(
+    run_tee(
         sys.executable, SCRIPTS / 'pack_ios18_ufs.py',
         '--temporary',
         '--root', KERNEL_DIR,
@@ -362,7 +391,7 @@ def cmd_build_and_pack():
     # 6. Build Bluetooth userspace on top of Stage 1's merged gpuaddon (preserving Wi-Fi launchd jobs)
     stage1_addon = stage1 / 'stage/EFI/UniXNU/Payloads/kernel.macho.gpuaddon'
     print('=== Building Bluetooth userspace (BlueTool + bluetoothd + launchd cache) ===', flush=True)
-    run(
+    run_tee(
         sys.executable, SCRIPTS / 'build_marble_bluetooth_userspace.py',
         '--os-root', os_root,
         '--output', bt_rt,
@@ -374,7 +403,7 @@ def cmd_build_and_pack():
     stage2 = METAL / 'pack-final'
     efi_bins = uefi_work / 'Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64'
     print('=== Packing Final temporary boot image (8-core Apple USB + GPU + Wi-Fi + BT + Audio + VPU) ===', flush=True)
-    run(
+    run_tee(
         sys.executable, SCRIPTS / 'pack_ios18_ufs.py',
         '--temporary',
         '--root', KERNEL_DIR,
