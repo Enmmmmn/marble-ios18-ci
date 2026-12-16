@@ -143,6 +143,21 @@ def patch_scripts_for_runner():
     )
     require(old_boot in atxt, 'Unexpected build_ios18_arm64e.py bootstrap block')
     atxt = atxt.replace(old_boot, new_boot, 1)
+    # When cached compile records skip the bootstrap script, its header restore step never runs;
+    # EXTERNAL_HEADERS/TrustCache and DriverKit headers are still needed by the release build.
+    boot_tail = (
+        "            raise subprocess.CalledProcessError(bootstrap.returncode, bootstrap.args)\n"
+        "    for name, arguments in [('corecrypto', ['build-corecrypto-14.py']),\n"
+    )
+    boot_tail_new = (
+        "            raise subprocess.CalledProcessError(bootstrap.returncode, bootstrap.args)\n"
+        "    else:\n"
+        "        subprocess.run([sys.executable, tree / 'scripts/prepare-xnu-source.py'],\n"
+        "                       cwd=tree, env=env, check=True)\n"
+        "    for name, arguments in [('corecrypto', ['build-corecrypto-14.py']),\n"
+    )
+    require(boot_tail in atxt, 'Unexpected build_ios18_arm64e.py bootstrap tail')
+    atxt = atxt.replace(boot_tail, boot_tail_new, 1)
     arm_py.write_text(atxt)
 
     # Support cold-start Pass-0 when kernel.fileset.map.json does not exist yet

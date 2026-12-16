@@ -179,6 +179,8 @@ jobs:
             xnu-obj-16.4-${{ runner.arch }}-
       - name: Compile XNU 11417.140.69 (Pass-0 cold-start map + Pass-1 8-core Apple USB prelink)
         if: steps.resolve.outputs.ready == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python ci/.github/scripts/ci_xnu.py kernel
       - name: Save XNU bootstrap/build cache (always)
         if: always() && steps.resolve.outputs.ready == 'true'
