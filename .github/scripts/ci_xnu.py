@@ -177,6 +177,21 @@ def patch_scripts_for_runner():
         ktxt = 'import os\n' + ktxt
     kpy.write_text(ktxt.replace(marker, guard, 1))
 
+    # Xcode 16.4's Apple clang predates -Wno-unnecessary-virtual-specifier. Scripts pass it
+    # together with -Werror, which turns the unknown option into a hard error; let the
+    # compiler ignore unknown warning options instead.
+    fixed = 0
+    for base in (SCRIPTS, DEV / 'ios18/source/scripts'):
+        for p in sorted(base.rglob('*.py')) + sorted(base.rglob('*.sh')):
+            txt = p.read_text()
+            if ('-Wno-unnecessary-virtual-specifier' in txt
+                    and '-Wno-unknown-warning-option' not in txt):
+                p.write_text(txt.replace(
+                    '-Wno-unnecessary-virtual-specifier',
+                    '-Wno-unknown-warning-option -Wno-unnecessary-virtual-specifier'))
+                fixed += 1
+    print(f'Tolerated unknown warning options in {fixed} build scripts', flush=True)
+
 
 def cmd_prepare():
     unpack_private_firmware()
