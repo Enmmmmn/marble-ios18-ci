@@ -214,6 +214,18 @@ jobs:
           enc = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
           print(f'::error title=Stage04 Failure Logs::{enc}', flush=True)
           PY
+      - name: Encrypt kernel diagnostics for offline analysis
+        if: failure() && steps.resolve.outputs.ready == 'true'
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: python ci/.github/scripts/ci_xnu.py diag
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.resolve.outputs.ready == 'true'
+        with:
+          name: marble-22H384-xnu-diag-${{ github.run_id }}
+          path: upload-diag/
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Encrypt kernel artifact with AES-256-CBC + HMAC-SHA256
         if: steps.resolve.outputs.ready == 'true'
         env:

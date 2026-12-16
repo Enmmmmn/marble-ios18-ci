@@ -13,7 +13,7 @@ import tomllib
 
 from ci_common import (
     DEV, ROOT, DELIVERY, SCRIPTS,
-    require, sha256_file, run, install_objcopy_shim, extract_encrypted_artifact, cipher_archive, publish,
+    require, sha256_file, run, install_objcopy_shim, extract_encrypted_artifact, cipher_archive, publish, compute_mac,
 )
 
 METAL = ROOT / 'ios18-port/native-metal'
@@ -457,10 +457,38 @@ def cmd_kernel():
     run('shasum', '-a', '256', '-c', 'SHA256SUMS', cwd=DELIVERY)
 
 
+
+def cmd_diag():
+    """Encrypt the built kernel and pairing reports for offline analysis."""
+    out = METAL / 'kernel'
+    stage = Path('diag-deliver')
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir()
+    for name in ('kernel.native.macho', 'kernel.fileset.macho', 'kernel.fileset.json',
+                 'kernel.fileset.map.json', 'kernel.usb-base.map.json', 'kernel.layout.json',
+                 'kernel-manifest.json'):
+        src = out / name
+        if src.is_file():
+            shutil.copyfile(src, stage / name)
+    (stage / 'FILES.txt').write_text('\n'.join(sorted(p.name for p in stage.iterdir())) + '\n')
+    outdir = Path('upload-diag')
+    if outdir.exists():
+        shutil.rmtree(outdir)
+    outdir.mkdir()
+    enc = outdir / 'diag.tar.gz.enc'
+    cipher_archive(stage, enc, decrypt=False)
+    password = os.getenv('ARTIFACT_PASSPHRASE', '')
+    require(password, 'Missing ARTIFACT_PASSPHRASE')
+    (outdir / 'HMAC-SHA256').write_text(compute_mac(enc, password) + '\n')
+    (outdir / 'ENCRYPTED.sha256').write_text(f'{sha256_file(enc)}  {enc.name}\n')
+    print(f'Published encrypted diagnostics: {enc.stat().st_size} bytes', flush=True)
+
+
 if __name__ == '__main__':
     mode = sys.argv[1]
     try:
-        {'prepare': cmd_prepare, 'kernel': cmd_kernel, 'publish': publish}[mode]()
+        {'prepare': cmd_prepare, 'kernel': cmd_kernel, 'publish': publish, 'diag': cmd_diag}[mode]()
     except Exception as exc:
         import traceback
         print(traceback.format_exc(), flush=True)
