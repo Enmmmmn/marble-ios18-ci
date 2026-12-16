@@ -1,0 +1,170 @@
+name: 05 - NativeMetal & Boot Image Pack (22H384, Encrypted)
+on:
+  workflow_dispatch:
+    inputs:
+      xnu_run_id:
+        description: 'Optional successful 04-xnu run ID (defaults to latest success)'
+        required: false
+        type: string
+  workflow_run:
+    workflows: ["04 - XNU arm64e Kernel (22H384, Encrypted)"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/05-pack.yml'
+      - '.github/scripts/ci_pack.py'
+permissions:
+  contents: read
+  actions: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  pack:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: Resolve latest successful run IDs for Stages 01, 02, 03, 04
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_XNU: ${{ inputs.xnu_run_id }}
+          WR_XNU: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          get_latest() {
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/$1/runs?status=success&per_page=1" \
+              | python3 -c "import sys,json; r=json.load(sys.stdin).get('workflow_runs',[]); print(r[0]['id'] if r else '')"
+          }
+          MESA_ID=$(get_latest 01-mesa.yml)
+          UEFI_ID=$(get_latest 02-uefi.yml)
+          ASSETS_ID=$(get_latest 03-assets.yml)
+          if [ -n "$INPUT_XNU" ]; then
+            XNU_ID="$INPUT_XNU"
+          elif [ -n "$WR_XNU" ]; then
+            XNU_ID="$WR_XNU"
+          else
+            XNU_ID=$(get_latest 04-xnu.yml)
+          fi
+          echo "MESA=$MESA_ID UEFI=$UEFI_ID ASSETS=$ASSETS_ID XNU=$XNU_ID"
+          if [ -z "$MESA_ID" ] || [ -z "$UEFI_ID" ] || [ -z "$ASSETS_ID" ] || [ -z "$XNU_ID" ]; then
+            echo "Upstream stages not all green yet; waiting for workflow_run trigger."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "mesa_run_id=$MESA_ID" >> "$GITHUB_OUTPUT"
+            echo "uefi_run_id=$UEFI_ID" >> "$GITHUB_OUTPUT"
+            echo "assets_run_id=$ASSETS_ID" >> "$GITHUB_OUTPUT"
+            echo "xnu_run_id=$XNU_ID" >> "$GITHUB_OUTPUT"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check secrets, Xcode 16.4, LLVM/LLD/mtools, and Rust 1.98.0
+        if: steps.resolve.outputs.ready == 'true'
+        env:
+          HAS_KEY: ${{ secrets.ARTIFACT_PASSPHRASE != '' }}
+          HAS_FW_REPO: ${{ secrets.MARBLE_FW_REPO != '' }}
+          HAS_FW_TOKEN: ${{ secrets.MARBLE_FW_TOKEN != '' }}
+          HAS_FW_SHA: ${{ secrets.MARBLE_FW_SHA256 != '' }}
+        run: |
+          set -euo pipefail
+          test "$HAS_KEY" = true && test "$HAS_FW_REPO" = true && test "$HAS_FW_TOKEN" = true && test "$HAS_FW_SHA" = true
+          test "$(uname -m)" = x86_64
+          xcodebuild -version | grep '^Xcode 16\.4$'
+          for pkg in openssl@3 llvm lld mtools nasm; do
+            brew list --versions "$pkg" || brew install "$pkg"
+          done
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustc +1.98.0 --version
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          persist-credentials: false
+          path: ci
+          sparse-checkout: .github/scripts
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          repository: FoXLinne/UniXNU_marble
+          ref: 29784c995c5f9e50110e3edcddcf8863d2592d8f
+          path: work/UniXNU-marble
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          repository: FoXLinne/NativeMetal
+          ref: 44621098d24abbe39cd4a54cf7e600dddc2c1a84
+          path: work/upstream/NativeMetal
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          repository: ${{ secrets.MARBLE_FW_REPO }}
+          token: ${{ secrets.MARBLE_FW_TOKEN }}
+          path: fw-private
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.mesa_run_id }}
+          name: mesa-85fda3b3-arm64e
+          path: incoming-mesa
+      - uses: actions/download-artifact@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.uefi_run_id }}
+          name: uefi-marble-fd
+          path: incoming-uefi
+      - uses: actions/download-artifact@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.assets_run_id }}
+          pattern: marble-22H384-assets-*
+          path: incoming-assets
+      - uses: actions/download-artifact@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.resolve.outputs.xnu_run_id }}
+          pattern: marble-22H384-xnu-*
+          path: incoming-xnu
+      - name: Build NativeMetal, userspace runtimes, MarbleBoot EFI, and final boot image
+        if: steps.resolve.outputs.ready == 'true'
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+          MARBLE_FW_SHA256: ${{ secrets.MARBLE_FW_SHA256 }}
+        run: python ci/.github/scripts/ci_pack.py pack
+      - name: Show failed build log tails
+        if: failure()
+        run: |
+          for log in outputs/UniXNU_marble/ios18-port/native-metal/uefi-apps/build.log \
+                     work/UniXNU-marble/ios18/sources/Ath12kWifi/out/wpa-ios/build.log; do
+            if test -f "$log"; then
+              echo "=== $log ==="
+              tail -n 40 "$log"
+            fi
+          done
+          df -h
+      - name: Encrypt final boot package with AES-256-CBC + HMAC-SHA256
+        if: steps.resolve.outputs.ready == 'true'
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: python ci/.github/scripts/ci_pack.py publish
+      - uses: actions/upload-artifact@v4
+        if: steps.resolve.outputs.ready == 'true'
+        with:
+          name: marble-22H384-boot-${{ github.run_id }}
+          path: upload/
+          if-no-files-found: error
+          retention-days: 3
