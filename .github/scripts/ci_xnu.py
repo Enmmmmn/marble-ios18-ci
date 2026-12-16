@@ -240,4 +240,10 @@ def cmd_kernel():
 
 if __name__ == '__main__':
     mode = sys.argv[1]
-    {'prepare': cmd_prepare, 'kernel': cmd_kernel, 'publish': publish}[mode]()
+    try:
+        {'prepare': cmd_prepare, 'kernel': cmd_kernel, 'publish': publish}[mode]()
+    except Exception as exc:
+        import traceback
+        print(traceback.format_exc(), flush=True)
+        print(f'::error::{type(exc).__name__}: {str(exc).replace(chr(10), " ")}', flush=True)
+        sys.exit(1)

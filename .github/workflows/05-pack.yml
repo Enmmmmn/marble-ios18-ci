@@ -23,7 +23,7 @@ env:
 jobs:
   pack:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: Resolve latest successful run IDs for Stages 01, 02, 03, 04
@@ -34,24 +34,24 @@ jobs:
           WR_XNU: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          get_latest() {
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/$1/runs?status=success&per_page=1" \
-              | python3 -c "import sys,json; r=json.load(sys.stdin).get('workflow_runs',[]); print(r[0]['id'] if r else '')"
+          ARTS=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100")
+          find_art() {
+            printf '%s' "$ARTS" | python3 -c "import sys,json; p=sys.argv[1]; arts=[a for a in json.load(sys.stdin).get('artifacts',[]) if not a.get('expired') and a['name'].startswith(p)]; print(arts[0]['workflow_run']['id'] if arts else '')" "$1"
           }
-          MESA_ID=$(get_latest 01-mesa.yml)
-          UEFI_ID=$(get_latest 02-uefi.yml)
-          ASSETS_ID=$(get_latest 03-assets.yml)
+          MESA_ID=$(find_art mesa-85fda3b3-arm64e)
+          UEFI_ID=$(find_art uefi-marble-fd)
+          ASSETS_ID=$(find_art marble-22H384-assets-)
           if [ -n "$INPUT_XNU" ]; then
             XNU_ID="$INPUT_XNU"
           elif [ -n "$WR_XNU" ]; then
-            XNU_ID="$WR_XNU"
+            XNU_ID=$(find_art "marble-22H384-xnu-${WR_XNU}")
           else
-            XNU_ID=$(get_latest 04-xnu.yml)
+            XNU_ID=$(find_art marble-22H384-xnu-)
           fi
           echo "MESA=$MESA_ID UEFI=$UEFI_ID ASSETS=$ASSETS_ID XNU=$XNU_ID"
           if [ -z "$MESA_ID" ] || [ -z "$UEFI_ID" ] || [ -z "$ASSETS_ID" ] || [ -z "$XNU_ID" ]; then
-            echo "Upstream stages not all green yet; waiting for workflow_run trigger."
+            echo "Upstream artifacts not all ready yet; waiting for workflow_run trigger."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "mesa_run_id=$MESA_ID" >> "$GITHUB_OUTPUT"
@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$HAS_KEY" = true && test "$HAS_FW_REPO" = true && test "$HAS_FW_TOKEN" = true && test "$HAS_FW_SHA" = true
-          test "$(uname -m)" = x86_64
+          uname -m
           xcodebuild -version | grep '^Xcode 16\.4$'
           for pkg in openssl@3 llvm lld mtools nasm; do
             brew list --versions "$pkg" || brew install "$pkg"

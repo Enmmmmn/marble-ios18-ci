@@ -418,4 +418,10 @@ def cmd_build_and_pack():
 
 if __name__ == '__main__':
     mode = sys.argv[1]
-    {'pack': cmd_build_and_pack, 'publish': publish}[mode]()
+    try:
+        {'pack': cmd_build_and_pack, 'publish': publish}[mode]()
+    except Exception as exc:
+        import traceback
+        print(traceback.format_exc(), flush=True)
+        print(f'::error::{type(exc).__name__}: {str(exc).replace(chr(10), " ")}', flush=True)
+        sys.exit(1)

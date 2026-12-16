@@ -19,7 +19,7 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
   assets:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: Check encryption secret, Xcode 16.4, and tools
@@ -28,12 +28,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$HAS_KEY" = true || { echo 'Missing ARTIFACT_PASSPHRASE secret'; exit 1; }
-          test "$(uname -m)" = x86_64
+          ls -d /Applications/Xcode*.app
           xcodebuild -version | grep '^Xcode 16\.4$'
           brew list --versions openssl@3 || brew install openssl@3
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
           command -v aea
-          command -v ipsw || brew install blacktop/tap/ipsw
+          command -v ipsw || brew install --formula blacktop/tap/ipsw
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

@@ -23,7 +23,7 @@ env:
 jobs:
   xnu:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 210
     steps:
       - name: Resolve latest successful 03-assets run ID
@@ -40,11 +40,11 @@ jobs:
             RUN_ID="$WR_RUN"
           else
             RUN_ID=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/03-assets.yml/runs?status=success&per_page=1" \
-              | python3 -c "import sys,json; r=json.load(sys.stdin).get('workflow_runs',[]); print(r[0]['id'] if r else '')")
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts?per_page=100" \
+              | python3 -c "import sys,json; arts=[a for a in json.load(sys.stdin).get('artifacts',[]) if not a.get('expired') and a['name'].startswith('marble-22H384-assets-')]; print(arts[0]['workflow_run']['id'] if arts else '')")
           fi
           if [ -z "$RUN_ID" ]; then
-            echo "No completed 03-assets run yet; waiting for workflow_run trigger."
+            echo "No 03-assets artifact yet; waiting for workflow_run trigger."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "Using 03-assets run ID: $RUN_ID"
@@ -64,7 +64,7 @@ jobs:
           test "$HAS_FW_REPO" = true || { echo 'Missing MARBLE_FW_REPO'; exit 1; }
           test "$HAS_FW_TOKEN" = true || { echo 'Missing MARBLE_FW_TOKEN'; exit 1; }
           test "$HAS_FW_SHA" = true || { echo 'Missing MARBLE_FW_SHA256'; exit 1; }
-          test "$(uname -m)" = x86_64
+          uname -m
           xcodebuild -version | grep '^Xcode 16\.4$'
           brew list --versions openssl@3 || brew install openssl@3
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
