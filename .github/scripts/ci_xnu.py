@@ -272,6 +272,35 @@ def run_tee(*args, env=None):
         raise sp.CalledProcessError(rc, [str(a) for a in args])
 
 
+def ensure_owner_header():
+    """Reproduce the XNU script's generated header when cached compile records skip its bootstrap pass."""
+    import uuid
+    header = BASE / 'tree/build/xnu/owner-data-volume.h'
+    if header.is_file():
+        return
+    data_mount = os.getenv('XNU_OWNER_DATA_MOUNT', '0')
+    ram_block = os.getenv('XNU_NATIVE_RAM_BLOCK', '0')
+    boot_manifest = os.getenv('XNU_OWNER_BOOT_MANIFEST', '0')
+    text = '/* Scratch Data IOKit selection disabled. */\n'
+    if (data_mount, ram_block) == ('1', '1'):
+        value = str(uuid.UUID(os.environ['XNU_OWNER_DATA_VOLUME_UUID'])).upper()
+        text = f'#define XNU_OWNER_DATA_VOLUME_UUID "{value}"\n'
+    cache = os.getenv('XNU_OWNER_CACHE_VOLUME_UUID', '')
+    cache = str(uuid.UUID(cache)).upper() if cache else '8846FE78-2910-4297-AF97-D59BB6F8FC16'
+    text += f'#define XNU_OWNER_CACHE_VOLUME_UUID "{cache}"\n'
+    root = os.getenv('XNU_OWNER_ROOT_VOLUME_UUID', '')
+    if root:
+        text += f'#define XNU_OWNER_ROOT_VOLUME_UUID "{str(uuid.UUID(root)).upper()}"\n'
+    elif boot_manifest == '1':
+        raise RuntimeError('The owner boot manifest needs XNU_OWNER_ROOT_VOLUME_UUID')
+    app = os.getenv('XNU_OWNER_APP_VOLUME_UUID', '')
+    if app:
+        text += f'#define XNU_OWNER_APP_VOLUME_UUID "{str(uuid.UUID(app)).upper()}"\n'
+    header.parent.mkdir(parents=True, exist_ok=True)
+    header.write_text(text)
+    print(f'Generated {header} for cached compile records', flush=True)
+
+
 def cmd_kernel():
     sys.path[:0] = [str(SCRIPTS), str(DEV / 'ios18/source/scripts')]
     from build_ios18_arm64e import checkout, validate_prelink
@@ -294,6 +323,7 @@ def cmd_kernel():
         profile['os']['xnu_revision'],
         'xnu-' + profile['os']['xnu_version'],
     )
+    ensure_owner_header()
 
     core_map_path = ROOT / 'ios18_arm64e/kernel.fileset.map.json'
     kc_22h384 = BASE / 'ipsw/22H384/kernelcache.decompressed'

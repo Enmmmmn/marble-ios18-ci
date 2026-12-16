@@ -173,6 +173,7 @@ jobs:
             outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/.cache/fakeroot
             outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-obj
             outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-release-obj
+            outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/owner-data-volume.h
           key: xnu-obj-16.4-${{ runner.arch }}-${{ github.run_id }}
           restore-keys: |
             xnu-obj-16.4-${{ runner.arch }}-
@@ -188,6 +189,7 @@ jobs:
             outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/.cache/fakeroot
             outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-obj
             outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-release-obj
+            outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/owner-data-volume.h
           key: xnu-obj-16.4-${{ runner.arch }}-${{ github.run_id }}
       - name: Show failed build log tails
         if: failure()
