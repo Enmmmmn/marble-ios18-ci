@@ -177,6 +177,63 @@ def cmd_prepare():
             sp.run(cmd, stdout=log, check=True)
 
 
+def prefetch_qcom_iris():
+    """Pre-fetch pinned Linux v7.3.3 QcomIris files from GitHub mirror (avoids git.kernel.org CI blocks)."""
+    import urllib.request
+    iris_root = DEV / 'ios18/sources/QcomIris'
+    lock = json.loads((iris_root / 'tools/source-lock.json').read_text())['linux']
+    deps = iris_root / 'deps/linux'
+    ref = lock['ref']
+    for rel, expected in lock['files'].items():
+        target = deps / rel
+        if target.is_file() and sha256_file(target) == expected:
+            continue
+        url = f'https://raw.githubusercontent.com/gregkh/linux/{ref}/{rel}'
+        req = urllib.request.Request(url, headers={'User-Agent': 'unixnu-fetch/1'})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = r.read()
+        actual = hashlib.sha256(data).hexdigest()
+        require(actual == expected, f'QcomIris {rel} sha mismatch: {actual}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        print(f'Pre-fetched QcomIris {rel} from GitHub mirror', flush=True)
+
+
+def run_tee(*args, env=None):
+    print('+', ' '.join(str(a) for a in args[:10]), ('...' if len(args) > 10 else ''), flush=True)
+    tail = []
+    proc = sp.Popen([str(a) for a in args], stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors='replace', env=env, bufsize=1)
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        tail.append(line.rstrip('\r\n'))
+        if len(tail) > 60:
+            tail.pop(0)
+    rc = proc.wait()
+    if rc != 0:
+        msg = '\n'.join(tail[-40:])
+        enc = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+        print(f'::error title=Subprocess Output Tail (rc={rc})::{enc}', flush=True)
+        logs = []
+        for pattern in (
+            'ios18-port/native-metal/kernel/*.log',
+            'ios18-port/native-metal/kernel/*/*.log',
+            'ios18-port/power-v62-ios18/build/*.log',
+            'ios18-port/power-v62-ios18/build/tree/build/*/*.log',
+        ):
+            for lp in ROOT.glob(pattern):
+                if lp.is_file() and lp.stat().st_size > 0:
+                    logs.append((lp.stat().st_mtime, lp))
+        logs.sort(reverse=True)
+        for _, lp in logs[:2]:
+            lines = [x.rstrip('\r\n') for x in lp.read_text(errors='replace').splitlines() if x.strip()]
+            lmsg = '\n'.join(lines[-25:])
+            lenc = lmsg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+            print(f'::error title=Log {lp.name}::{lenc}', flush=True)
+        raise sp.CalledProcessError(rc, [str(a) for a in args])
+
+
 def cmd_kernel():
     sys.path[:0] = [str(SCRIPTS), str(DEV / 'ios18/source/scripts')]
     from build_ios18_arm64e import checkout, validate_prelink
@@ -186,6 +243,7 @@ def cmd_kernel():
     out = METAL / 'kernel'
     out.mkdir(parents=True, exist_ok=True)
 
+    prefetch_qcom_iris()
     run(sys.executable, SCRIPTS / 'prepare_sources.py', '--output', BASE)
     for name, folder, tag, commit in (
         ('IOHIDFamily', 'IOHIDFamily', 'IOHIDFamily-2238.120.5', 'e31e90a24c27ad6cbe981650d12a1a4124065b03'),
@@ -206,7 +264,7 @@ def cmd_kernel():
     if not core_map_path.is_file():
         print('=== Pass 0: Cold-start XNU compile to generate kernel.fileset.map.json ===', flush=True)
         env0 = dict(os.environ, MARBLE_SKIP_PRELINK='1')
-        run(sys.executable, SCRIPTS / 'build_ios18_native_metal_kernel.py', '--output', out, env=env0)
+        run_tee(sys.executable, SCRIPTS / 'build_ios18_native_metal_kernel.py', '--output', out, env=env0)
         native = out / 'kernel.native.macho'
         require(native.is_file(), 'Pass 0 did not produce kernel.native.macho')
         sys.path.insert(0, str(DEV / 'ios18/sources/XnuPrelink'))
@@ -221,7 +279,7 @@ def cmd_kernel():
     # Pass 1: rebuild MarbleUsb bindings with real IOService aliases, incremental relink, and full USB prelink
     print('=== Pass 1: Final 8-core Apple USB relink & MH_FILESET prelink ===', flush=True)
     env1 = {k: v for k, v in os.environ.items() if k != 'MARBLE_SKIP_PRELINK'}
-    run(sys.executable, SCRIPTS / 'build_ios18_native_metal_kernel.py', '--output', out, env=env1)
+    run_tee(sys.executable, SCRIPTS / 'build_ios18_native_metal_kernel.py', '--output', out, env=env1)
     validate_prelink(out)
 
     fileset = out / 'kernel.fileset.macho'

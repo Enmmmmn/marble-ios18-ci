@@ -69,6 +69,9 @@ jobs:
           test "$HAS_FW_REPO" = true || { echo 'Missing MARBLE_FW_REPO'; exit 1; }
           test "$HAS_FW_TOKEN" = true || { echo 'Missing MARBLE_FW_TOKEN'; exit 1; }
           test "$HAS_FW_SHA" = true || { echo 'Missing MARBLE_FW_SHA256'; exit 1; }
+          df -h
+          sudo rm -rf /Applications/Xcode_26.*.app /Applications/Xcode_16.[0123]*.app || true
+          df -h
           uname -m
           xcodebuild -version | grep '^Xcode 16\.4$'
           brew list --versions openssl@3 || brew install openssl@3
@@ -161,21 +164,52 @@ jobs:
           ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
           MARBLE_FW_SHA256: ${{ secrets.MARBLE_FW_SHA256 }}
         run: python ci/.github/scripts/ci_xnu.py prepare
+      - name: Restore XNU bootstrap/build cache
+        if: steps.resolve.outputs.ready == 'true'
+        id: xnu-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/.cache/fakeroot
+            outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-obj
+            outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-release-obj
+          key: xnu-obj-16.4-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: |
+            xnu-obj-16.4-${{ runner.arch }}-
       - name: Compile XNU 11417.140.69 (Pass-0 cold-start map + Pass-1 8-core Apple USB prelink)
         if: steps.resolve.outputs.ready == 'true'
         run: python ci/.github/scripts/ci_xnu.py kernel
+      - name: Save XNU bootstrap/build cache (always)
+        if: always() && steps.resolve.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/.cache/fakeroot
+            outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-obj
+            outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-release-obj
+          key: xnu-obj-16.4-${{ runner.arch }}-${{ github.run_id }}
       - name: Show failed build log tails
         if: failure()
         run: |
-          for log in outputs/UniXNU_marble/ios18-port/native-metal/kernel/*.log \
-                     outputs/UniXNU_marble/ios18-port/native-metal/kernel/*/*.log \
-                     outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/*.log; do
-            if test -f "$log"; then
-              echo "=== $log ==="
-              tail -n 30 "$log"
-            fi
-          done
-          df -h
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          logs = sorted(Path('outputs').rglob('*.log'), key=lambda p: p.stat().st_mtime, reverse=True) if Path('outputs').exists() else []
+          df_out = subprocess.check_output(['df', '-h'], text=True)
+          print(df_out, flush=True)
+          chunks = ['DISK:\n' + '\n'.join(df_out.splitlines()[:4])]
+          for p in logs[:4]:
+              txt = p.read_text(errors='replace')
+              if not txt.strip():
+                  continue
+              tail = '\n'.join(txt.splitlines()[-35:])
+              print(f'=== {p} ({p.stat().st_size} bytes) ===\n{tail}\n', flush=True)
+              chunks.append(f'LOG {p}:\n{tail}')
+          msg = '\n---\n'.join(chunks)[-12000:]
+          enc = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+          print(f'::error title=Stage04 Failure Logs::{enc}', flush=True)
+          PY
       - name: Encrypt kernel artifact with AES-256-CBC + HMAC-SHA256
         if: steps.resolve.outputs.ready == 'true'
         env:
