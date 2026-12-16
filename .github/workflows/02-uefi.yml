@@ -1,0 +1,53 @@
+name: 02 - UEFI SILICIUM_UEFI.fd (marble)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/02-uefi.yml'
+permissions:
+  contents: read
+env:
+  CI_BUILD: 'true'
+jobs:
+  uefi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: FoXLinne/UniXNU_marble
+          ref: 29784c995c5f9e50110e3edcddcf8863d2592d8f
+          path: work/UniXNU-marble
+          sparse-checkout: |
+            firmware
+          persist-credentials: false
+      - name: Install build dependencies and compile SILICIUM_UEFI.fd
+        working-directory: work/UniXNU-marble/firmware/source
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y git mono-devel build-essential lld uuid-dev nasm \
+            gcc-aarch64-linux-gnu python3 python3-git python3-pip gettext locales \
+            gnupg ca-certificates python3-venv clang llvm curl
+          python3 -m pip install -r pip-requirements.txt --break-system-packages
+          export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
+          # Run stuart_update (extdeps) without git submodule checkout, then compile RELEASE UEFI FD
+          python3 Platforms/Xiaomi/marblePkg/DeviceBuild.py --update -t RELEASE
+          python3 Platforms/Xiaomi/marblePkg/DeviceBuild.py \
+            TARGET=RELEASE ENABLE_SECUREBOOT=0 FD_BASE=0xA7100000 FD_SIZE=0x300000 FD_BLOCKS=0x300 DEVICE_MODEL=0
+          FD="Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          test -f "$FD"
+          SIZE=$(stat -c %s "$FD")
+          echo "SILICIUM_UEFI.fd size=$SIZE"
+          test "$SIZE" = "3145728"
+          mkdir -p "$GITHUB_WORKSPACE/uefi-out"
+          cp "$FD" "$GITHUB_WORKSPACE/uefi-out/SILICIUM_UEFI.fd"
+          sha256sum "$GITHUB_WORKSPACE/uefi-out/SILICIUM_UEFI.fd" > "$GITHUB_WORKSPACE/uefi-out/SHA256SUMS"
+          cat "$GITHUB_WORKSPACE/uefi-out/SHA256SUMS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uefi-marble-fd
+          path: uefi-out/
+          if-no-files-found: error
+          retention-days: 7

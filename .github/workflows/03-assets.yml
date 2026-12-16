@@ -1,0 +1,69 @@
+name: 03 - 22H384 Assets & APFS Data Seed (Encrypted)
+on:
+  workflow_dispatch:
+    inputs:
+      data_gib:
+        description: 'Logical GiB for persistent APFS Data volume (default 180 for 256GB marble)'
+        required: false
+        default: '180'
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/03-assets.yml'
+      - '.github/scripts/ci_common.py'
+permissions:
+  contents: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  assets:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: Check encryption secret, Xcode 16.4, and tools
+        env:
+          HAS_KEY: ${{ secrets.ARTIFACT_PASSPHRASE != '' }}
+        run: |
+          set -euo pipefail
+          test "$HAS_KEY" = true || { echo 'Missing ARTIFACT_PASSPHRASE secret'; exit 1; }
+          test "$(uname -m)" = x86_64
+          xcodebuild -version | grep '^Xcode 16\.4$'
+          brew list --versions openssl@3 || brew install openssl@3
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          command -v aea
+          command -v ipsw || brew install blacktop/tap/ipsw
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: ci
+          sparse-checkout: .github/scripts
+      - uses: actions/checkout@v4
+        with:
+          repository: FoXLinne/UniXNU_marble
+          ref: 29784c995c5f9e50110e3edcddcf8863d2592d8f
+          path: work/UniXNU-marble
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Extract 22H384/22G100 assets, hash raw volumes, and build APFS Data seed
+        env:
+          DATA_GIB: ${{ inputs.data_gib || '180' }}
+        run: python ci/.github/scripts/ci_common.py assets
+      - name: Encrypt artifact with AES-256-CBC + HMAC-SHA256
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: python ci/.github/scripts/ci_common.py publish
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marble-22H384-assets-${{ github.run_id }}
+          path: upload/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Cleanup mounts and report disk space
+        if: always()
+        run: |
+          python ci/.github/scripts/ci_common.py cleanup || true
+          df -h
