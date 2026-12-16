@@ -238,6 +238,37 @@ def patch_scripts_for_runner():
                 fixed += 1
     print(f'Tolerated unknown warning options in {fixed} build scripts', flush=True)
 
+    # Two original 22H384 functions referenced by retained kexts cannot be paired by shape:
+    # Xcode 16.4 clang emits slightly different addressing than Apple's kernel compiler.
+    # Bind them by reviewed identity (original bytes verified against the pinned cache).
+    fixture = DEV / 'ios18/sources/XnuPrelink/fixtures/fileset-22H384-symbols.json'
+    data = json.loads(fixture.read_text())
+    existing = {entry.get('original') for entry in data['functions']}
+    reviewed = (
+        {
+            'original': '0xfffffff008424510', 'original_size': 196,
+            'original_sha256': '55beee127958c815085f7c0f6db8553de24102ea58bac1716738c82eaa89ffae',
+            'native_symbol': '_bdevsw_isfree',
+            'evidence': 'Matches native bdevsw_isfree: 0x17 slots, 0x38-byte entries, zero-template memcmp loop and csinv return; original clang used umull+add whereas Xcode 16.4 native uses umaddl, so shape matching fails. Called from retained IOStorageFamily.',
+        },
+        {
+            'original': '0xfffffff00832e320', 'original_size': 36,
+            'original_sha256': '3219effbf9a2ab2a470e6207b32217dc3115b798bda82bdd5601845e44aade1d',
+            'native_symbol': '_sbuf_finish',
+            'evidence': 'Nine-instruction leaf that NUL-terminates an sbuf and sets the finish flags (0xfff9ffff|0x20000), identical in behavior to native _sbuf_finish; original stores via add+strb while native uses strb [x8,x9], so shape matching fails. Called from retained sandbox kext.',
+        },
+    )
+    added = 0
+    for entry in reviewed:
+        if entry['original'] in existing:
+            continue
+        data['functions'].append(entry)
+        added += 1
+    if added:
+        fixture.write_text(json.dumps(data, indent=1) + '\n')
+        print(f'Added {added} reviewed fileset identities to {fixture.name}', flush=True)
+
+
 
 def cmd_prepare():
     unpack_private_firmware()
