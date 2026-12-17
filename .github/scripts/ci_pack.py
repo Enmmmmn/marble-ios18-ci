@@ -321,6 +321,36 @@ def patch_native_metal_source():
         print('Guarded Metal sparse-tier methods for the iOS 18 SDK', flush=True)
 
 
+
+def prepare_ath12k_sources():
+    """Fetch the pinned Ath12kWifi Linux/FreeBSD/supplicant sources into the device repo."""
+    root = DEV / 'ios18/sources/Ath12kWifi'
+    fetch = root / 'tools/fetch-sources.py'
+    txt = fetch.read_text()
+    old_pin = (
+        "    revision = git(directory, \"rev-parse\", \"HEAD\")\n"
+        "    if revision != source[\"commit\"]:\n"
+        "        raise SystemExit(f\"{name}: expected {source['commit']}, found {revision}; "
+        "preserve the existing checkout and select the locked source\")\n"
+    )
+    new_pin = (
+        "    revision = git(directory, \"rev-parse\", \"HEAD\")\n"
+        "    if revision != source[\"commit\"]:\n"
+        "        subprocess.run([\"git\", \"-C\", str(directory), \"fetch\", \"--depth\", \"1\", "
+        "\"origin\", source[\"commit\"]], check=True)\n"
+        "        subprocess.run([\"git\", \"-C\", str(directory), \"checkout\", \"--quiet\", \"--detach\", "
+        "\"FETCH_HEAD\"], check=True)\n"
+        "        revision = git(directory, \"rev-parse\", \"HEAD\")\n"
+        "    if revision != source[\"commit\"]:\n"
+        "        raise SystemExit(f\"{name}: expected {source['commit']}, found {revision}; "
+        "preserve the existing checkout and select the locked source\")\n"
+    )
+    if old_pin in txt and 'FETCH_HEAD' not in txt:
+        fetch.write_text(txt.replace(old_pin, new_pin, 1))
+        print('Patched Ath12kWifi fetch-sources.py to pin locked commits', flush=True)
+    run_tee('bash', root / 'tools/fetch-sources.sh')
+
+
 def cmd_build_and_pack():
     # Patch LLVM path in build_ios18_native_metal.py
     llvm_prefix, _ = resolve_llvm_lld_prefixes()
@@ -352,6 +382,7 @@ def cmd_build_and_pack():
     hal_rt = METAL / 'hal-runtime'
     bt_rt = METAL / 'bt-runtime'
     print('=== Building Wi-Fi userspace (unixnu-wpa_supplicant) ===', flush=True)
+    prepare_ath12k_sources()
     run_tee(sys.executable, SCRIPTS / 'build_marble_wifi_userspace.py',
         '--component', DEV / 'ios18/sources/Ath12kWifi',
         '--os-root', os_root,
