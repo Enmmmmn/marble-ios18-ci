@@ -301,6 +301,26 @@ def generate_boot_templates(os_root: Path):
     print(f'Generated cold-start ADT ({adt.stat().st_size} bytes) and trustcache ({trust.stat().st_size} bytes)', flush=True)
 
 
+
+def patch_native_metal_source():
+    """Older iOS SDKs lack the Metal sparse-tier enums referenced by the pinned NativeMetal source."""
+    nm = Path('work/upstream/NativeMetal/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm')
+    if not nm.is_file():
+        return
+    text = nm.read_text()
+    changed = False
+    for line in (
+        '- (MTLBufferSparseTier)sparseBufferTier { return MTLBufferSparseTierNone; }',
+        '- (MTLTextureSparseTier)sparseTextureTier { return MTLTextureSparseTierNone; }',
+    ):
+        if line in text:
+            text = text.replace(line, f'#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000\n{line}\n#endif', 1)
+            changed = True
+    if changed:
+        nm.write_text(text)
+        print('Guarded Metal sparse-tier methods for the iOS 18 SDK', flush=True)
+
+
 def cmd_build_and_pack():
     # Patch LLVM path in build_ios18_native_metal.py
     llvm_prefix, _ = resolve_llvm_lld_prefixes()
@@ -315,6 +335,7 @@ def cmd_build_and_pack():
     # 1. Build cold-start resources.gpuaddon & compile NativeMetal (Adreno 725 GPU + MarblePhoneUI.dylib)
     build_cold_start_resources_addon(assets_dir, os_root)
     print('=== Building NativeMetal (Rust 1.98.0 + Mesa arm64e + MarblePhoneUI.dylib) ===', flush=True)
+    patch_native_metal_source()
     run_tee(sys.executable, SCRIPTS / 'build_ios18_native_metal.py', '--no-seed-pack', '--output', USERSPACE_DIR)
 
     # Symlink KERNEL_DIR/gpu -> ../userspace
