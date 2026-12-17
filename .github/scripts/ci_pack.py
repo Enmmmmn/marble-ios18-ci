@@ -484,6 +484,8 @@ def cmd_build_and_pack():
         '--skip-setup',
     )
 
+    shutil.copyfile(stage2 / 'stage/EFI/UniXNU/Payloads/kernel.macho.gpuaddon', stage2 / 'runtime.gpuaddon')
+
     # 8. Run offline package consistency check!
     sys.path[:0] = [str(SCRIPTS)]
     from marble_package import verify as verify_pkg
