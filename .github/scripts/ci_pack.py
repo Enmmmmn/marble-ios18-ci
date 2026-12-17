@@ -298,6 +298,11 @@ def generate_boot_templates(os_root: Path):
     chosen = next(node[0] for node in tree[1] if node[0].get('name') == b'chosen\0')
     chosen['display-scale'] = product['artwork-scale-factor']
     adt.write_bytes(write_adt(tree))
+    arguments = ' '.join(profile['payload']['kernel_args'])
+    (payloads.parent / 'unixnu.toml').write_text(
+        'version = 1\n[boot]\ntimeout = 0\ndefault = "marble"\n[kits]\nautoload = false\n'
+        '[[driver]]\npath = "Payloads/DarwinBoot.efi"\n[[entry]]\nid = "marble"\n'
+        f'title = "UniXNU"\ntype = "xnu"\npath = "Payloads/kernel.macho"\nargs = "{arguments}"\n')
     print(f'Generated cold-start ADT ({adt.stat().st_size} bytes) and trustcache ({trust.stat().st_size} bytes)', flush=True)
 
 
