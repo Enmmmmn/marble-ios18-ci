@@ -370,11 +370,18 @@ def cmd_assets():
             'usr/sbin/bluetoothd',
             'System/Library/Audio/Plug-Ins/HAL',
             'Library/Audio/Tunings/N841',
+            # iOS 18 MarbleMetal mounts /Library/Wallpaper and /System/Library/EventTimingProfiles as
+            # NGPUADD2 unions; the 05 payload needs the owner's iOS_17 wallpaper (default 7565) and
+            # the D84 event-timing profiles, generated from these restore-volume sources.
+            'Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection',
+            'Library/Wallpaper/Collections/Collections~iphone.plist',
+            'Library/Wallpaper/DefaultWallpapers~iphone.plist',
+            'System/Library/EventTimingProfiles/N841.Default.plist',
+            'System/Library/EventTimingProfiles/N841.Touch.plist',
         )
         optional_os_items = (
             'System/Library/PrivateFrameworks/ControlCenterUI.framework/DefaultModuleSettings~iphone.plist',
             'System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat',
-            'Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection',
         )
         with tarfile.open(DELIVERY / 'N841OS-min.tar.gz', 'w:gz', dereference=False) as tf:
             for rel in required_os_items:

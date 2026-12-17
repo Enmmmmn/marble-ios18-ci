@@ -236,6 +236,16 @@ def build_cold_start_resources_addon(assets_dir: Path, os_root: Path):
     else:
         print('iOS 18 native phone OS already has phone layouts; using base-minimal.gpuaddon directly', flush=True)
         shutil.copyfile(base_addon, res_addon)
+
+    # The iOS 18 kernel mounts /Library/Wallpaper and /System/Library/EventTimingProfiles as NGPUADD2
+    # unions and requires the owner's phone-resolution iOS_17 wallpaper and D84 profiles (MarbleMetal.c).
+    from prepare_ios18_wallpaper import prepare_wallpaper
+    profile = tomllib.loads((DEV / 'profiles/ios-18.7.11-22H384.toml').read_text())
+    wallpaper = prepare_wallpaper(res_addon, os_root, profile['ui_identity'], METAL / 'inputs/wallpaper-cache')
+    require(wallpaper['native_variants'] >= 1, 'No phone-resolution wallpaper variants were prepared')
+    print('Prepared iOS 18 wallpaper resources: ' + json.dumps(
+        {key: wallpaper[key] for key in ('screen', 'product', 'collections', 'native_variants',
+                                         'converted_layers', 'files', 'resource_bytes')}, default=str), flush=True)
     print(f'Built cold-start {res_addon}: {res_addon.stat().st_size} bytes', flush=True)
 
 
