@@ -349,6 +349,15 @@ def prepare_ath12k_sources():
         fetch.write_text(txt.replace(old_pin, new_pin, 1))
         print('Patched Ath12kWifi fetch-sources.py to pin locked commits', flush=True)
     run_tee('bash', root / 'tools/fetch-sources.sh')
+    supp = root / 'tools/build-supplicant.py'
+    st = supp.read_text()
+    old_c = 'compiler = shutil.which("clang")\n'
+    new_c = ('compiler = (subprocess.check_output(\n'
+             '    ["xcrun", "--sdk", "iphoneos", "--find", "clang"], text=True).strip()\n'
+             '    if args.target == "ios" else shutil.which("clang"))\n')
+    if old_c in st and '--find", "clang"' not in st:
+        supp.write_text(st.replace(old_c, new_c, 1))
+        print('Patched build-supplicant.py to use Apple clang for iOS', flush=True)
 
 
 def cmd_build_and_pack():
